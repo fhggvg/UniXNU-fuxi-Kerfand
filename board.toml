@@ -308,15 +308,18 @@ sleep-disabled = 1
 [adt.product.string]
 model = "V57AP"
 "artwork-display-gamut" = "sRGB"
+"artwork-dynamic-displaymode" = "0"
 "baseband-chipset" = "mav25"
 
 [adt.product.u32]
 "udid-version" = 2
 "thin-bezel" = 1
-# Match real iPhone 17 V57AP native 1206x2622 @3x (402x874 pt, subtype 2622) so FrontBoard/UIKit
-# runs all third-party apps full-screen without Classic Mode letterboxing; SM8550 DPU VIG0 QSEED4
-# hardware-downscales 1206x2622 -> 1080x2400 at zero CPU/GPU overhead.
+# Match real iPhone 17 V57AP native 1206x2622 @3x (402x874 pt, subtype 2622) + real Dynamic Island
+# (/product/island-notch-location = 144 from stock DeviceTree.v57ap.im4p) so SpringBoard SBSystemAperture
+# enables interactive native Dynamic Island and DynamicSplit status bar layout natively.
 "artwork-device-subtype" = 2622
+"island-notch-location" = 144
+"oled-display" = 1
 "ui-reachability" = 1
 "ui-pip" = 1
 
