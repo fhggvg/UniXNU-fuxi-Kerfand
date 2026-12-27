@@ -27,7 +27,13 @@ clang -fobjc-arc -O2 -Wall -Wextra -Werror \
   "$RELAY_SRC" -o "$RES/macos_nac_relay"
 chmod 0755 "$RES/macos_nac_relay"
 
-echo "[3/4] Bundling usbmux_proxy.py and Info.plist..."
+echo "[3/5] Generating macOS AppIcon.icns..."
+ICONSET="$(mktemp -d)/AppIcon.iconset"
+swift "$DIR/generate_icon.swift" "$ICONSET"
+iconutil -c icns "$ICONSET" -o "$RES/AppIcon.icns"
+rm -rf "$(dirname "$ICONSET")"
+
+echo "[4/5] Bundling usbmux_proxy.py and Info.plist..."
 if [ -f "$DIR/usbmux_proxy.py" ]; then
   PROXY_SRC="$DIR/usbmux_proxy.py"
 else
@@ -53,6 +59,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <string>1.0</string>
   <key>CFBundleExecutable</key>
   <string>UniXNU-Fuxi-Assistant</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>LSMinimumSystemVersion</key>
@@ -63,6 +71,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-echo "[4/4] Ad-hoc signing app bundle..."
+echo "[5/5] Ad-hoc signing app bundle..."
 codesign --force --deep --sign - "$APP"
+touch "$APP"
 echo "DONE: $APP"
