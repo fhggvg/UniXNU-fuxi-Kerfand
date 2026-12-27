@@ -196,28 +196,129 @@ header += f'}};\nstatic_assert(sizeof(IOMobileFramebufferLegacy)=={abi["instance
 
 (OUT / 'OriginalLegacyFramebufferABI.h').write_text(header)
 # Ensure upstream GopFramebuffer/NativeLegacyDisplay.cpp honors fuxi-canvas=1125|1206 virtual canvas
+# across boot dims, multi-layer blank, single-layer blank, and fallback present paths
 # (DPU 9.0 VIG0 QSEED4 hardware downscales 1206x2622/1125x2436 -> 1080x2400 at zero CPU/GPU overhead).
 _nld_src = ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp'
 _nld_txt = _nld_src.read_text()
-_nld_old = (
-    '            installBootDimensions((uint32_t)video.v_width,(uint32_t)video.v_height);\n'
-    '            uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n'
-    '            valid=width==video.v_width && height==video.v_height;'
-)
-_nld_new = (
-    '            uint32_t canvasW=(uint32_t)video.v_width, canvasH=(uint32_t)video.v_height;\n'
-    '            unsigned reqCanvas=0;\n'
-    '            if(PE_parse_boot_argn("fuxi-canvas",&reqCanvas,sizeof(reqCanvas))) {\n'
-    '                if(reqCanvas==1125u) { canvasW=1125u; canvasH=2436u; }\n'
-    '                else if(reqCanvas==1206u) { canvasW=1206u; canvasH=2622u; }\n'
-    '            }\n'
-    '            installBootDimensions(canvasW,canvasH);\n'
-    '            uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n'
-    '            valid=width==canvasW && height==canvasH;'
-)
-if 'fuxi-canvas' not in _nld_txt:
-    require(_nld_old in _nld_txt, 'NativeLegacyDisplay.cpp installBootDimensions anchor missing')
-    _nld_src.write_text(_nld_txt.replace(_nld_old, _nld_new, 1))
+_nld_patches = [
+    (
+        '            installBootDimensions((uint32_t)video.v_width,(uint32_t)video.v_height);\n'
+        '            uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n'
+        '            valid=width==video.v_width && height==video.v_height;',
+        '            uint32_t canvasW=(uint32_t)video.v_width, canvasH=(uint32_t)video.v_height;\n'
+        '            unsigned reqCanvas=0;\n'
+        '            if(PE_parse_boot_argn("fuxi-canvas",&reqCanvas,sizeof(reqCanvas))) {\n'
+        '                if(reqCanvas==1125u) { canvasW=1125u; canvasH=2436u; }\n'
+        '                else if(reqCanvas==1206u) { canvasW=1206u; canvasH=2622u; }\n'
+        '            }\n'
+        '            installBootDimensions(canvasW,canvasH);\n'
+        '            uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n'
+        '            valid=width==canvasW && height==canvasH;',
+        'fuxi-canvas',
+    ),
+    (
+        '                const uint64_t blankLength=uint64_t(bw)*bh*4;\n'
+        '                if(PE_current_console(&blank) || blank.v_baseAddr!=bootMapping->getPhysicalAddress() ||\n'
+        '                   blank.v_width!=bw || blank.v_height!=bh || blank.v_depth!=32 || blank.v_rotate ||\n'
+        '                   !native_legacy_surface_bounds(bw,bh,blank.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {\n'
+        '                    native_legacy_transfer_observed(kIOReturnNotReady,request,0);return true;\n'
+        '                }\n'
+        '                if(snapshotPin.deferFallbackKickIfActive())return true;\n'
+        '                if(!native_legacy_prepare_scanout()){native_legacy_transfer_observed(kIOReturnNotReady,request,0);return true;}\n'
+        '                if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
+        '                    bootMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {',
+        '                if(PE_current_console(&blank) || blank.v_baseAddr!=bootMapping->getPhysicalAddress() ||\n'
+        '                   !blank.v_width || !blank.v_height || !bw || !bh || blank.v_depth!=32 || blank.v_rotate ||\n'
+        '                   !native_legacy_surface_bounds((uint32_t)blank.v_width,(uint32_t)blank.v_height,blank.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {\n'
+        '                    native_legacy_transfer_observed(kIOReturnNotReady,request,0);return true;\n'
+        '                }\n'
+        '                const uint32_t pbw=(uint32_t)blank.v_width, pbh=(uint32_t)blank.v_height;\n'
+        '                const uint64_t blankLength=uint64_t(pbw)*pbh*4;\n'
+        '                if(snapshotPin.deferFallbackKickIfActive())return true;\n'
+        '                if(!native_legacy_prepare_scanout()){native_legacy_transfer_observed(kIOReturnNotReady,request,0);return true;}\n'
+        '                if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
+        '                    bootMapping->getLength(),blank.v_rowBytes,pbw,pbh,0xff000000U)) {',
+        'const uint32_t pbw=(uint32_t)blank.v_width, pbh=(uint32_t)blank.v_height;\n                const uint64_t blankLength',
+    ),
+    (
+        '            uint64_t blankLength=(uint64_t)bw*bh*4;\n'
+        '            if(PE_current_console(&blank) || blank.v_baseAddr!=bootMapping->getPhysicalAddress() ||\n'
+        '               blank.v_width!=bw || blank.v_height!=bh || blank.v_depth!=32 || blank.v_rotate ||\n'
+        '               !native_legacy_surface_bounds(bw,bh,blank.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {\n'
+        '                native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;\n'
+        '            }\n'
+        '            if(snapshotPin.deferFallbackKickIfActive())return;\n'
+        '            if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n'
+        '            if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
+        '                bootMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {',
+        '            if(PE_current_console(&blank) || blank.v_baseAddr!=bootMapping->getPhysicalAddress() ||\n'
+        '               !blank.v_width || !blank.v_height || !bw || !bh || blank.v_depth!=32 || blank.v_rotate ||\n'
+        '               !native_legacy_surface_bounds((uint32_t)blank.v_width,(uint32_t)blank.v_height,blank.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {\n'
+        '                native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;\n'
+        '            }\n'
+        '            const uint32_t pbw=(uint32_t)blank.v_width, pbh=(uint32_t)blank.v_height;\n'
+        '            uint64_t blankLength=(uint64_t)pbw*pbh*4;\n'
+        '            if(snapshotPin.deferFallbackKickIfActive())return;\n'
+        '            if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n'
+        '            if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
+        '                bootMapping->getLength(),blank.v_rowBytes,pbw,pbh,0xff000000U)) {',
+        'const uint32_t pbw=(uint32_t)blank.v_width, pbh=(uint32_t)blank.v_height;\n            uint64_t blankLength',
+    ),
+    (
+        '           PE_current_console(&video) || video.v_baseAddr!=bootMapping->getPhysicalAddress() ||\n'
+        '           video.v_width!=width || video.v_height!=height || video.v_depth!=32 || video.v_rotate ||\n'
+        '           !native_legacy_surface_bounds(width,height,video.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {',
+        '           PE_current_console(&video) || video.v_baseAddr!=bootMapping->getPhysicalAddress() ||\n'
+        '           !video.v_width || !video.v_height || !width || !height || video.v_depth!=32 || video.v_rotate ||\n'
+        '           !native_legacy_surface_bounds((uint32_t)video.v_width,(uint32_t)video.v_height,video.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {',
+        '!video.v_width || !video.v_height || !width || !height',
+    ),
+    (
+        '        if(nativeFull && !gpuBypass && native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {',
+        '        const bool virtualCanvas=(video.v_width!=width || video.v_height!=height);\n'
+        '        if(!virtualCanvas && nativeFull && !gpuBypass && native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {',
+        'const bool virtualCanvas=(video.v_width!=width || video.v_height!=height);',
+    ),
+    (
+        '        if(!nativeFull) {\n'
+        '            if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n'
+        '            uint64_t copyStart;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyStart));\n'
+        '            const int blitted=native_legacy_blit_scaled(\n'
+        '                reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
+        '                bootMapping->getLength(),video.v_rowBytes,width,height,\n'
+        '                reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,\n'
+        '                srcRect,dstRect,half?1:0,half?halfTable():nullptr,0xff000000U);',
+        '        if(!nativeFull || virtualCanvas) {\n'
+        '            if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n'
+        '            const uint32_t pbw=(uint32_t)video.v_width, pbh=(uint32_t)video.v_height;\n'
+        '            uint32_t physDst[4]={dstRect[0],dstRect[1],dstRect[2],dstRect[3]};\n'
+        '            if(virtualCanvas) {\n'
+        '                physDst[0]=(uint32_t)(((uint64_t)dstRect[0]*pbw+width/2u)/width);\n'
+        '                physDst[1]=(uint32_t)(((uint64_t)dstRect[1]*pbh+height/2u)/height);\n'
+        '                physDst[2]=(uint32_t)(((uint64_t)dstRect[2]*pbw+width/2u)/width);\n'
+        '                physDst[3]=(uint32_t)(((uint64_t)dstRect[3]*pbh+height/2u)/height);\n'
+        '                if(physDst[2]==0)physDst[2]=1;\n'
+        '                if(physDst[3]==0)physDst[3]=1;\n'
+        '                if(physDst[0]+physDst[2]>pbw)physDst[2]=pbw-physDst[0];\n'
+        '                if(physDst[1]+physDst[3]>pbh)physDst[3]=pbh-physDst[1];\n'
+        '            }\n'
+        '            uint64_t copyStart;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyStart));\n'
+        '            const int blitted=native_legacy_blit_scaled(\n'
+        '                reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
+        '                bootMapping->getLength(),video.v_rowBytes,pbw,pbh,\n'
+        '                reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,\n'
+        '                srcRect,physDst,half?1:0,half?halfTable():nullptr,0xff000000U);',
+        'if(!nativeFull || virtualCanvas)',
+    ),
+]
+_nld_changed = False
+for _old, _new, _marker in _nld_patches:
+    if _marker not in _nld_txt:
+        require(_old in _nld_txt, f'NativeLegacyDisplay.cpp virtual-canvas anchor missing: {_marker}')
+        _nld_txt = _nld_txt.replace(_old, _new, 1)
+        _nld_changed = True
+if _nld_changed:
+    _nld_src.write_text(_nld_txt)
 print(run(['python3', ROOT / 'scripts/build-arm-driver.py', 'NativeLegacyDisplay'], text=True), end='')
 
 
