@@ -169,12 +169,13 @@ class AppleSmartBattery : public IOPMPowerSource {
         }
         const int connected = ((status >> 19) & 1) && !usbDisconnected;
         const int pd_sink = ((status >> 16) & 7) == 3 && !((status >> 20) & 1);
-        const int usb_type = ((bm.valid >> BmUsbType) & 1u) ? bm.value[BmUsbType] : 0;
         const int real_type = ((bm.valid >> BmRealType) & 1u) ? bm.value[BmRealType] : 0;
-        /* Never run MiPPS auth / UCSI SET_UOR(DFP) against a Mac/PC USB data host (SDP=1, CDP=3). */
-        const int is_usb_host = (usb_type == 1 || usb_type == 3 || real_type == 1 || real_type == 3);
         const int xm_pd = ((bm.valid >> BmUsbOnline) & 1u) && bm.value[BmUsbOnline] != 0 &&
                           real_type >= 6 && real_type <= 8;
+        /* Only treat as Mac/PC USB data host when NOT a Xiaomi PD/PPS charger (Xiaomi 67W/120W
+         * USB-A-to-C MiPPS cables can report BC1.2 usb_type=1/3 while real_type is PD/PPS 6..8). */
+        const int dwc3_host = (&qcom_dwc3_usb_host_attached && qcom_dwc3_usb_host_attached()) ? 1 : 0;
+        const int is_usb_host = !xm_pd && (dwc3_host || real_type == 1 || real_type == 3);
         sheng_charge_auth_observe(&auth, connected, (!is_usb_host && (pd_sink || xm_pd)) ? 6 : 5, now);
         return true;
     }
