@@ -324,8 +324,8 @@ model = "V57AP"
 "ui-pip" = 1
 
 [adt.product.bytes]
-# 24/1 (24.0 pt = 72 px @3x) physical bezel alignment for Xiaomi 13 OLED.
-"display-corner-radius" = "1800000001000000"
+# 16/1 (16.0 pt; continuous squircle ~24.4 pt) stays cleanly behind Xiaomi 13's ~92 px physical OLED bezel.
+"display-corner-radius" = "1000000001000000"
 
 [adt.buttons.string]
 compatible = "buttons"
