@@ -208,7 +208,6 @@ kernel_args = [
   "offline-legacy-phase=4",
   "offline-key-events=1",
   "dpu-scanout=2",
-  "fuxi-canvas=1125",
   "dpu-ubwc=2",
   "dpu-vblank=1",
   "vsync=120",
