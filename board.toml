@@ -208,6 +208,7 @@ kernel_args = [
   "offline-legacy-phase=4",
   "offline-key-events=1",
   "dpu-scanout=2",
+  "fuxi-canvas=1206",
   "dpu-ubwc=2",
   "dpu-vblank=1",
   "vsync=120",
@@ -312,7 +313,10 @@ model = "V57AP"
 [adt.product.u32]
 "udid-version" = 2
 "thin-bezel" = 1
-"artwork-device-subtype" = 2436
+# Match real iPhone 17 V57AP native 1206x2622 @3x (402x874 pt, subtype 2622) so FrontBoard/UIKit
+# runs all third-party apps full-screen without Classic Mode letterboxing; SM8550 DPU VIG0 QSEED4
+# hardware-downscales 1206x2622 -> 1080x2400 at zero CPU/GPU overhead.
+"artwork-device-subtype" = 2622
 "ui-reachability" = 1
 "ui-pip" = 1
 
