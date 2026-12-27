@@ -65,7 +65,7 @@ amfi-only-platform-code = 1
 "artwork-device-idiom" = "phone"
 
 [adt.product.u32]
-"artwork-device-subtype" = 2622
+"artwork-device-subtype" = 2436
 "artwork-scale-factor" = 3
 
 [adt.product.bytes]

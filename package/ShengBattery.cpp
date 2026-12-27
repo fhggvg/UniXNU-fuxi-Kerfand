@@ -169,10 +169,13 @@ class AppleSmartBattery : public IOPMPowerSource {
         }
         const int connected = ((status >> 19) & 1) && !usbDisconnected;
         const int pd_sink = ((status >> 16) & 7) == 3 && !((status >> 20) & 1);
+        const int usb_type = ((bm.valid >> BmUsbType) & 1u) ? bm.value[BmUsbType] : 0;
         const int real_type = ((bm.valid >> BmRealType) & 1u) ? bm.value[BmRealType] : 0;
+        /* Never run MiPPS auth / UCSI SET_UOR(DFP) against a Mac/PC USB data host (SDP=1, CDP=3). */
+        const int is_usb_host = (usb_type == 1 || usb_type == 3 || real_type == 1 || real_type == 3);
         const int xm_pd = ((bm.valid >> BmUsbOnline) & 1u) && bm.value[BmUsbOnline] != 0 &&
                           real_type >= 6 && real_type <= 8;
-        sheng_charge_auth_observe(&auth, connected, (pd_sink || xm_pd) ? 6 : 5, now);
+        sheng_charge_auth_observe(&auth, connected, (!is_usb_host && (pd_sink || xm_pd)) ? 6 : 5, now);
         return true;
     }
 

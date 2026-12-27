@@ -343,12 +343,15 @@ int sheng_charge_auth_receive(ShengChargeAuth *a, const uint8_t *data, uint32_t 
         } else {
             if (!value && a->tries < 5) {
                 a->tries++; a->retries++;
-                /* Only request UCSI SET_UOR(DFP) if PDO2 is a USB-PD 3.0 PPS APDO (bits 31:30 == 3);
-                 * never issue a data-role swap against a Mac/PC USB host or fixed-PDO hub. */
+                /* Request UCSI SET_UOR(DFP) for USB-PD 3.0 PPS APDO (bits 31:30 == 3) or >5V Fixed PDO
+                 * (e.g. Xiaomi 33W/67W/120W MiPPS chargers whose PDO2 is 9V/3A Fixed, voltage > 100*50mV);
+                 * never issue a data-role swap against a 5V Mac/PC USB host. */
                 const uint32_t pdo2 = (a->diagnostic_valid & (1u << ChargePdo2))
                                     ? (uint32_t)a->diagnostic[ChargePdo2] : 0u;
-                const int is_pps_apdo = ((pdo2 >> 30) & 3u) == 3u;
-                if (a->tries == 3 && !a->host_role_tried && is_pps_apdo) {
+                const uint32_t pdo2_type = (pdo2 >> 30) & 3u;
+                const int is_pd_charger = (pdo2_type == 3u) ||
+                                          (pdo2_type == 0u && (((pdo2 >> 10) & 0x3ffu) > 100u));
+                if (a->tries == 3 && !a->host_role_tried && is_pd_charger) {
                     a->host_role_tried = 1;
                     a->state = ChargeHostRole; a->host_ready = 0; a->deadline_ms = now + HostRoleTimeoutMs;
                     break;

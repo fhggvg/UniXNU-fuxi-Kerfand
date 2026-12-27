@@ -240,3 +240,46 @@ static const char d_fuxi_cam_dbg[] BDE_DC =
 SYSCTL_PROC(_hw, OID_AUTO, fuxi_cam_dbg,
             CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
             unixnu_fuxi_cam_dbg, "A", d_fuxi_cam_dbg);
+
+/* Tap to Wake & Raise to Wake runtime toggles accessible from sandboxed Settings/SpringBoard. */
+extern volatile uint32_t fuxi_ttw_enabled __attribute__((weak_import));
+extern volatile uint32_t fuxi_rtw_enabled __attribute__((weak_import));
+
+static int
+fuxi_sysctl_ttw SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+    int val = (&fuxi_ttw_enabled) ? (int)__atomic_load_n(&fuxi_ttw_enabled, __ATOMIC_ACQUIRE) : 0;
+    const int err = sysctl_handle_int(oidp, &val, 0, req);
+    if (err || !req->newptr) return err;
+    if (&fuxi_ttw_enabled) {
+        const uint32_t next = val ? 1u : 0u;
+        __atomic_store_n(&fuxi_ttw_enabled, next, __ATOMIC_RELEASE);
+        printf("[fuxi-wake] sysctl kern.fuxi_ttw=%u\n", next);
+    }
+    return 0;
+}
+
+static int
+fuxi_sysctl_rtw SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+    int val = (&fuxi_rtw_enabled) ? (int)__atomic_load_n(&fuxi_rtw_enabled, __ATOMIC_ACQUIRE) : 0;
+    const int err = sysctl_handle_int(oidp, &val, 0, req);
+    if (err || !req->newptr) return err;
+    if (&fuxi_rtw_enabled) {
+        const uint32_t next = val ? 1u : 0u;
+        __atomic_store_n(&fuxi_rtw_enabled, next, __ATOMIC_RELEASE);
+        printf("[fuxi-wake] sysctl kern.fuxi_rtw=%u\n", next);
+    }
+    return 0;
+}
+
+static const char d_fuxi_ttw[] BDE_DC = "Enable Xiaomi 13 Tap to Wake (0=off, 1=on)";
+static const char d_fuxi_rtw[] BDE_DC = "Enable Xiaomi 13 Raise to Wake (0=off, 1=on)";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_ttw,
+            CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0,
+            fuxi_sysctl_ttw, "I", d_fuxi_ttw);
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_rtw,
+            CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0,
+            fuxi_sysctl_rtw, "I", d_fuxi_rtw);

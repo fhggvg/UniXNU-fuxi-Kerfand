@@ -31,6 +31,7 @@ extern "C" IOService *native_hid_input_allocate(void);
 extern "C" IOService *native_hid_touch_allocate(void);
 extern "C" IOService *qcom_qsh_sensor_device_allocate(int kind);
 extern "C" IOService *qcom_qsh_als_hid_allocate(void);
+extern "C" IOService *qcom_qsh_compass_hid_allocate(uint32_t usage);
 extern "C" void qcom_qsh_stamp_proximity_driver(IOService *proxDevice);
 extern "C" IOService *fuxi_hid_buttons_allocate(void);
 extern "C" IOService *fuxi_hid_thermal_allocate(unsigned index);
@@ -351,7 +352,7 @@ void native_hid_input_probe(void) {
                         IOService *sensorNodes[8] = {};
                         IOService *proxNode = nullptr;
                         unsigned sensorIndex = 0;
-                        static const int kSensorKinds[] = {0, 1, 2, 4, 6, 7};
+                        static const int kSensorKinds[] = {0, 1, 2, 4, 6};
                         unsigned sensorsUp = 0;
                         for (int kind : kSensorKinds) {
                             IOService *s = qcom_qsh_sensor_device_allocate(kind);
@@ -375,7 +376,21 @@ void native_hid_input_probe(void) {
                             if (platform) als->detach(platform);
                             OSSafeReleaseNULL(als);
                         }
-                        printf("[fuxi-hid] pure-kernel sensor devices %#x (als=%u)\n", sensorsUp, alsOk ? 1u : 0u);
+                        unsigned compassUp = 0;
+                        static const uint32_t kCompassUsages[] = {8u, 4u};
+                        for (uint32_t cu : kCompassUsages) {
+                            IOService *cmp = qcom_qsh_compass_hid_allocate(cu);
+                            bool cmpOk = cmp && cmp->metaCast("IOHIDEventService") && cmp->init() &&
+                                         platform && cmp->attach(platform) && cmp->start(platform);
+                            if (cmpOk) {
+                                compassUp++;
+                                sensorsUp |= 1u << 7;
+                            } else if (cmp) {
+                                if (platform) cmp->detach(platform);
+                                OSSafeReleaseNULL(cmp);
+                            }
+                        }
+                        printf("[fuxi-hid] pure-kernel sensor devices %#x (als=%u compass=%u)\n", sensorsUp, alsOk ? 1u : 0u, compassUp);
                         IOSleep(1000);
                         if (proxNode) qcom_qsh_stamp_proximity_driver(proxNode);
                         for (unsigned i = 0; i < sensorIndex; ++i)
