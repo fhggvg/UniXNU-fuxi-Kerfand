@@ -195,6 +195,29 @@ for i in range(BASE, len(slots)):
 header += f'}};\nstatic_assert(sizeof(IOMobileFramebufferLegacy)=={abi["instance_size"]},"Actual original instance extent");\n'
 
 (OUT / 'OriginalLegacyFramebufferABI.h').write_text(header)
+# Ensure upstream GopFramebuffer/NativeLegacyDisplay.cpp honors fuxi-canvas=1125|1206 virtual canvas
+# (DPU 9.0 VIG0 QSEED4 hardware downscales 1206x2622/1125x2436 -> 1080x2400 at zero CPU/GPU overhead).
+_nld_src = ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp'
+_nld_txt = _nld_src.read_text()
+_nld_old = (
+    '            installBootDimensions((uint32_t)video.v_width,(uint32_t)video.v_height);\n'
+    '            uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n'
+    '            valid=width==video.v_width && height==video.v_height;'
+)
+_nld_new = (
+    '            uint32_t canvasW=(uint32_t)video.v_width, canvasH=(uint32_t)video.v_height;\n'
+    '            unsigned reqCanvas=0;\n'
+    '            if(PE_parse_boot_argn("fuxi-canvas",&reqCanvas,sizeof(reqCanvas))) {\n'
+    '                if(reqCanvas==1125u) { canvasW=1125u; canvasH=2436u; }\n'
+    '                else if(reqCanvas==1206u) { canvasW=1206u; canvasH=2622u; }\n'
+    '            }\n'
+    '            installBootDimensions(canvasW,canvasH);\n'
+    '            uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n'
+    '            valid=width==canvasW && height==canvasH;'
+)
+if 'fuxi-canvas' not in _nld_txt:
+    require(_nld_old in _nld_txt, 'NativeLegacyDisplay.cpp installBootDimensions anchor missing')
+    _nld_src.write_text(_nld_txt.replace(_nld_old, _nld_new, 1))
 print(run(['python3', ROOT / 'scripts/build-arm-driver.py', 'NativeLegacyDisplay'], text=True), end='')
 
 
