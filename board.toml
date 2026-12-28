@@ -192,6 +192,11 @@ text_fixups = [
   "dyld_shared_cache_arm64e.36,4d51f30,1f000071c8260090007945fdc8260090,0810611ec82600900b7945fda82600f0",
   "dyld_shared_cache_arm64e.36,4d51f40,018545fd2b1c601ec8260090008945fd,090d44fd080fe8d20800dcf20c01679e",
   "dyld_shared_cache_arm64e.36,4d51f50,c8260090018d45fd,0a50641e7c000014",
+  # V57AP (24A446) SpringBoardUIServices SBUISystemApertureLayoutMetrics: the island matches the sensor area above.
+  # _minimumScreenEdgeInset for artwork subtype 2622: 14 pt -> 3 pt. _device6_3or6_9InchPredatesCompactIslandWidth -> NO
+  # (94.67x36.67 pt compact island instead of 125 pt).
+  "dyld_shared_cache_arm64e.09,799a318,880500b008cd41fd,0810611e1f2003d5",
+  "dyld_shared_cache_arm64e.09,799a290,00817b39,00008052",
 ]
 # Static switches (owner-staged-apps, owner-dataprotect, uefi-watchdog, timebase-user, cs-lazy,
 # armcpu-edge, armcpu-psci-idle, wifi-aspm, native-ufs-ah8, vsync-fixed, boot-payload-release,
@@ -332,6 +337,8 @@ model = "V57AP"
 "artwork-device-subtype" = 2622
 "ui-reachability" = 1
 "ui-pip" = 1
+# Stock V57AP DeviceTree.v57ap.im4p /product value; MobileGestalt DeviceSupportsDynamicIsland is true when it is nonzero.
+"island-notch-location" = 144
 
 [adt.product.bytes]
 # u32 numerator, u32 denominator: 118/3 = 39.33 pt. The panel corner radius is 118 px (rounded_corner_radius_top/bottom in
