@@ -902,7 +902,8 @@ int wait_m3(unsigned timeout_ms) {
 void radio_sleep(uint32_t level) {
   nw_wifi_status now; nw_wifi_status_get(&now);
   if (gSleepRadioOff || now.state == NW_STA_OFF) return;
-  (void)drain_disconnect_worker(1500);
+  // Nobody asked to leave the network: the link goes down as it does when it is lost, which is what makes wifid join again.
+  on_link_lost(3 /* deauthenticated because the station is leaving */);
   nw_wifi_power(false);
   if (sheng_wifi_awdl_radio_power) sheng_wifi_awdl_radio_power(0);
   sheng_wifi_wake();
