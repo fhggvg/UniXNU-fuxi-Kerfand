@@ -334,8 +334,9 @@ model = "V57AP"
 "ui-pip" = 1
 
 [adt.product.bytes]
-# 24/1 (24.0 pt = 72 px @3x) physical bezel alignment for Xiaomi 13 OLED.
-"display-corner-radius" = "1800000001000000"
+# u32 numerator, u32 denominator: 118/3 = 39.33 pt. The panel corner radius is 118 px (rounded_corner_radius_top/bottom in
+# LineageOS/android_device_xiaomi_fuxi FrameworkResOverlayFuxi dimens.xml) at 3 px/pt.
+"display-corner-radius" = "7600000003000000"
 
 [adt.buttons.string]
 compatible = "buttons"
