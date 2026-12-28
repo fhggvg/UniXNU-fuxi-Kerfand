@@ -78,17 +78,20 @@ SYSCTL_PROC(_hw, OID_AUTO, unixnu_console_log,
 // Monotonic clock sysctls expected by XNU clock_initialize_calendar, PerfPowerServices, locationd, and timed.
 // Matches stock AppleDialogSPMIPMURTC OIDs (0x4914140..0x4914238): CTLFLAG_KERN on all 4 OIDs,
 // 4-byte IU kern.monotonicclock, 8B/16B kern.monotonicclock_usecs, and RW+ANYBODY kern.monotoniclock_offset_usecs.
-// Uses PMK8550 hardware RTC when board-clock!=0 is active, otherwise 1-us mach_continuous_time().
+// Uses PMK8550 hardware RTC when board-clock!=0 is active, otherwise the architected counter in 1-us units. The counter runs through
+// system sleep (kalama.dtsi arch_timer has no arm,no-tick-in-suspend), which clock_wakeup_calendar relies on: it takes the time slept
+// from this clock's advance over mach_absolute_time, so a clock derived from mach_continuous_time would measure no sleep at all.
 static int fuxi_read_monotonic_clock(uint64_t sample[2]) {
     if (&fuxi_board_clock_monotonic_active && fuxi_board_clock_monotonic_active() &&
         &fuxi_board_clock_monotonic_usecs) {
         return fuxi_board_clock_monotonic_usecs(sample);
     }
-    const uint64_t cont = mach_continuous_time();
+    uint64_t counter = 0, hz = 0;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
     const uint64_t abs_ticks = mach_absolute_time();
-    uint64_t ns = 0;
-    absolutetime_to_nanoseconds(cont, &ns);
-    sample[0] = ns / 1000ULL;
+    __asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(counter));
+    if (hz == 0) return EIO;
+    sample[0] = counter / hz * 1000000ULL + counter % hz * 1000000ULL / hz;
     sample[1] = abs_ticks;
     return 0;
 }
