@@ -1371,6 +1371,12 @@ extern "C" void sheng_audio_sleep_quiesce(void) {
     }
 }
 
+extern "C" void sheng_audio_sleep_resume(void) {
+    if (!gAudioPtr || !__atomic_load_n(&gAudio.serving, __ATOMIC_ACQUIRE)) return;
+    __atomic_store_n(&gAudio.sleepRequested, 0u, __ATOMIC_RELEASE);
+    wakeLoop();
+}
+
 // FastRPC GLINK sharing exports (both legacy fuxi_fastrpc_* and QcomQshSensors qcom_qsh_fastrpc_* names).
 extern "C" ShengAdspChannel *fuxi_fastrpc_channel(void) {
     return __atomic_load_n(&gSharedRpcCh, __ATOMIC_ACQUIRE);
