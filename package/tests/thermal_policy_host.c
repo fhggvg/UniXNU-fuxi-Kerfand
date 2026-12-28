@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Host ASan/UBSan test for ThermalPolicy.h, GpuDcvsPolicy.h, and CpuFreqSnapshot.h
  * (MiCode kalama-thermal.dtsi DDR 90/5, xo-therm 78/8 & 80/10 hysteresis, GPU 95/5 single-source-of-truth,
- * CPU E-first thermal shedding, SM8550 silicon curves, gold shed, and memory BCM tiering). */
+ * CPU E-first thermal shedding, SM8550 silicon curves, gold shed). */
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -42,7 +42,7 @@ static void test_cpu_thermal_caps(void)
     assert(sheng_thermal_domain_cap_pct(2, 100000, 100000, 0, 0, 1, 0) == 100u);
     assert(sheng_thermal_domain_cap_pct(2, 107000, 107000, 0, 0, 1, 0) == 65u);
 
-    /* MiCode kalama-thermal.dtsi ddr0-config hysteresis (90 C trip, < 85 C clear) + unconditional BCM tier cap. */
+    /* MiCode kalama-thermal.dtsi ddr0-config hysteresis (90 C trip, < 85 C clear). */
     int mem_active = 0;
     sheng_thermal_mem_update(&mem_active, 89999);
     assert(mem_active == 0);
@@ -53,12 +53,8 @@ static void test_cpu_thermal_caps(void)
     assert(sheng_thermal_domain_cap_pct(1, 70000, 70000, 0, 0, 1, mem_active) == 85u);
     assert(sheng_thermal_domain_cap_pct(2, 70000, 70000, 0, 0, 1, mem_active) == 85u);
     assert(sheng_thermal_domain_cap_pct(0, 65000, 70000, 0, 0, 1, mem_active) == 66u);
-    struct sheng_mem_bcm_cap_state bcm_st = {0};
-    assert(sheng_mem_bcm_effective_max_tier(&bcm_st, 0, 0, 0u, 0, 65000, mem_active, 0u, 2u) == 1u);
-    assert(sheng_mem_bcm_effective_max_tier(&bcm_st, 1, 0, 0u, 0, 65000, mem_active, 0u, 2u) == 1u);
     sheng_thermal_mem_update(&mem_active, 84999);
     assert(mem_active == 0);
-    assert(sheng_mem_bcm_effective_max_tier(&bcm_st, 1, 0, 0u, 0, 65000, mem_active, 0u, 2u) == 2u);
 
     /* Stateful pmk8550_xo_therm hysteresis (MiCode kalama-thermal.dtsi: 78 C/8 C hyst & 80 C/10 C hyst). */
     uint8_t xo_tier = 0u;
@@ -298,31 +294,25 @@ static void test_gold_shed_policy(void)
     assert(st.active == 2u && st.stage2_clip_armed == 0u);
 }
 
-static void test_idle_framing_and_mem_tier(void)
+static void test_idle_framing(void)
 {
     /* Exact fb51eee w108 idle 60 Hz compositor signature (d0=8%, d1=24%, d2=4%, framing=1, boost=0):
-     * MUST NOT trigger heavy_framing or pin L3/LPDDR5X at Tier 2! */
+     * MUST NOT trigger heavy_framing! */
     assert(sheng_cpufreq_heavy_framing(1, 0, 240u, 40u, 380u) == 0);
-    assert(sheng_cpufreq_mem_tier(1, 0, 0, 80u, 240u, 40u, 380u) == 0u);
 
-    /* Casual tap with light load -> Tier 1 (not Tier 2 max DDR/L3). */
+    /* Casual tap with light load. */
     assert(sheng_cpufreq_heavy_framing(1, 1, 120u, 40u, 250u) == 0);
-    assert(sheng_cpufreq_mem_tier(1, 0, 1, 80u, 120u, 40u, 250u) == 1u);
 
-    /* Genuine active rendering / gaming (framing=1 + d2>=35% or d1>=40% or sum>=180%) -> heavy_framing=1 + Tier 2. */
+    /* Genuine active rendering / gaming (framing=1 + d2>=35% or d1>=40% or sum>=180%) -> heavy_framing=1. */
     assert(sheng_cpufreq_heavy_framing(1, 0, 200u, 350u, 700u) == 1);
     assert(sheng_cpufreq_heavy_framing(1, 0, 400u, 100u, 800u) == 1);
     assert(sheng_cpufreq_heavy_framing(1, 0, 300u, 250u, 1800u) == 1);
-    assert(sheng_cpufreq_mem_tier(1, 1, 0, 200u, 350u, 400u, 1200u) == 2u);
-
-    /* Display off always relaxes memory/L3 to Tier 0. */
-    assert(sheng_cpufreq_mem_tier(0, 1, 1, 900u, 900u, 900u, 5000u) == 0u);
 }
 
 int main(void)
 {
     test_cpu_thermal_caps();
-    test_idle_framing_and_mem_tier();
+    test_idle_framing();
     test_d0_framing_cap();
     test_d1_lmh_cap();
     test_gold_shed_policy();

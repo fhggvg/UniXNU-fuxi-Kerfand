@@ -582,6 +582,7 @@ sources = [
     pkg / 'ThermalLevel.h',
     pkg / 'ThermalPolicy.h',
     pkg / 'CpuFreqSnapshot.h',
+    pkg / 'FuxiCpuDcvs.h',
     pkg / 'ShengPowerPolicy.h',
     cpufreq_probe_source,
     gpu_probe_source,

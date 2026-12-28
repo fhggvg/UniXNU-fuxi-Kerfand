@@ -99,22 +99,6 @@ static inline int sheng_cpufreq_heavy_framing(
     return 0;
 }
 
-/* Decide shared L3 + LPDDR5X/ACV memory BCM tier (0=min, 1=mid, 2=max). */
-static inline uint32_t sheng_cpufreq_mem_tier(
-    int display_on,
-    int heavy_framing,
-    int boost,
-    uint32_t d0_busy_pm,
-    uint32_t d1_busy_pm,
-    uint32_t d2_busy_pm,
-    uint32_t sum_busy_pm)
-{
-    if (!display_on) return 0u;
-    if (heavy_framing || d2_busy_pm >= 550u || d1_busy_pm >= 550u || sum_busy_pm >= 3000u) return 2u;
-    if (boost || d2_busy_pm >= 250u || d1_busy_pm >= 300u || d0_busy_pm >= 500u || sum_busy_pm >= 1500u) return 1u;
-    return 0u;
-}
-
 /* Domain-aware active thermal cap (% of non-turbo max), aligned with SM8550 silicon / MiCode kalama-thermal.dtsi
  * and UniXNU-sheng:
  * - Board safety overrides always win: SLEEPING (4) -> E floor / P 50%; TRAPPING (3) -> E floor / P 65%.
@@ -292,56 +276,6 @@ static inline uint32_t sheng_game_knee_cap_khz(
         return cap < non_turbo_max_khz ? cap : non_turbo_max_khz;
     }
     return non_turbo_max_khz;
-}
-
-static inline uint32_t sheng_game_knee_l3_cap_khz(
-    int32_t p_hot_mc,
-    int enabled,
-    int game_knee_active)
-{
-    if (!enabled || !game_knee_active) return 0u;
-    return (p_hot_mc != THERMAL_NONE && p_hot_mc >= 80000) ? 1536000u : 1651200u;
-}
-
-static inline uint32_t sheng_game_knee_mem_bcm_max_tier(
-    int enabled,
-    int game_knee_active,
-    uint32_t policy_max_tier)
-{
-    if (!enabled || !game_knee_active || policy_max_tier <= 1u) return policy_max_tier;
-    return 1u;
-}
-
-struct sheng_mem_bcm_cap_state {
-    uint8_t hot_latch;
-};
-
-static inline uint32_t sheng_mem_bcm_effective_max_tier(
-    struct sheng_mem_bcm_cap_state *st,
-    int enabled,
-    int render_framing,
-    uint32_t gpu_busy_pm,
-    int game_knee_active,
-    int32_t p_hot_mc,
-    int mem_thermal_active,
-    uint32_t live_therm_level,
-    uint32_t policy_max_tier)
-{
-    uint8_t hot = st ? st->hot_latch : 0u;
-    if (p_hot_mc == THERMAL_NONE) hot = 0u;
-    else if (p_hot_mc >= 84000) hot = 1u;
-    else if (p_hot_mc < 80000) hot = 0u;
-    if (st) st->hot_latch = hot;
-    if (policy_max_tier <= 1u) return policy_max_tier;
-    /* MiCode kalama-thermal.dtsi ddr0-config (90 C / 5 C hyst -> &ddr_cdev): cap DDR tier unconditionally. */
-    if (mem_thermal_active != 0) return 1u;
-    if (!enabled) return policy_max_tier;
-    if (game_knee_active) return 1u;
-    if (render_framing && gpu_busy_pm >= 500u &&
-        (hot != 0u || live_therm_level >= 2u)) {
-        return 1u;
-    }
-    return policy_max_tier;
 }
 
 static inline uint32_t sheng_anti_lmh_cap_khz(
