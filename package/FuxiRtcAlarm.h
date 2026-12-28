@@ -10,6 +10,7 @@ enum {FuxiButtonsWakeNone = 0, FuxiButtonsWakePower = 1, FuxiButtonsWakeAlarm = 
 extern "C" {
 #endif
 extern volatile int32_t fuxi_rtc_alarm_stats[8];
+extern volatile uint32_t fuxi_power_key_edges;
 // The alarm fires when the RTC's seconds counter reaches now + seconds. 0 when armed; also called on the boot core with interrupts
 // masked and the other cores off. One alarm at a time: arming replaces the one before.
 int fuxi_rtc_alarm_arm(uint32_t seconds);

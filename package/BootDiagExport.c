@@ -22,6 +22,7 @@ extern int boot_reset_mark_bootloader(char *text, unsigned cap) __attribute__((w
 extern int fuxi_sleep_auto_control(int set, int value) __attribute__((weak_import));
 extern int fuxi_sleep_after_control(int set, int value) __attribute__((weak_import));
 extern int fuxi_sleep_test_control(int set, int value) __attribute__((weak_import));
+extern int fuxi_sleep_modem_wake_control(int set, int value) __attribute__((weak_import));
 extern int fuxi_sleep_ack(void) __attribute__((weak_import));
 extern int fuxi_sleep_text(char *text, unsigned capacity) __attribute__((weak_import));
 extern int fuxi_soc_sleep_text(char *text, unsigned capacity) __attribute__((weak_import));
@@ -250,6 +251,10 @@ static int unixnu_sleep_test SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
     return &fuxi_sleep_test_control ? unixnu_sleep_int(oidp, req, fuxi_sleep_test_control) : ENOTSUP;
 }
+static int unixnu_sleep_modem_wake SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &fuxi_sleep_modem_wake_control ? unixnu_sleep_int(oidp, req, fuxi_sleep_modem_wake_control) : ENOTSUP;
+}
 static int unixnu_sleep_ack SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
     return &fuxi_sleep_ack ? unixnu_sleep_int(oidp, req, unixnu_sleep_ack_control) : ENOTSUP;
@@ -287,6 +292,8 @@ SYSCTL_PROC(_kern, OID_AUTO, unixnu_wifi_sleep_off, CTLTYPE_INT | CTLFLAG_RW | C
 static const char d_sleep_auto[] BDE_DC = "Automatic system sleep (0 held awake, 1 iOS sleeps by itself)";
 static const char d_sleep_after[] BDE_DC = "Seconds a sleep test lasts (5 to 20)";
 static const char d_sleep_test[] BDE_DC = "Write a sleep test stage 1 to 6; read the last result";
+static const char d_sleep_modem_wake[] BDE_DC = "The modem's doorbells end a system sleep (0 no, 1 yes)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_sleep_modem_wake, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_sleep_modem_wake, "I", d_sleep_modem_wake);
 static const char d_sleep_ack[] BDE_DC = "Write 1 within 180 s of a sleep test or the phone is reset";
 static const char d_sleep_stat[] BDE_DC = "Platform sleep state";
 static const char d_soc_sleep[] BDE_DC = "AOSS, CX, DDR and subsystem sleep counters";

@@ -8,6 +8,7 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <sys/errno.h>
+#include "QcomRpmh.h"
 #include "QcomSmem.h"
 
 extern "C" int fuxi_soc_sleep_text(char *text, unsigned capacity);
@@ -74,6 +75,19 @@ extern "C" int fuxi_soc_sleep_text(char *text, unsigned capacity) {
             }
             records->release();
         }
+    }
+    // The sleep (3, 4) and wake (5, 6) command sets of the application processor's RSC: enabled commands and the first one's address and
+    // data. Nothing in this system writes them; anything here is the boot loader's and runs when a shared power state is entered.
+    if (IOMemoryMap *rsc = map(0x17a20000, 0x10000)) {
+        const volatile uint32_t *base = reinterpret_cast<const volatile uint32_t *>(rsc->getVirtualAddress());
+        const QcomRscLayout l = qcom_rsc_layout(base[0]);
+        for (uint32_t t = 3; t < 7 && at < capacity; ++t) {
+            const uint32_t tcs = 0xd00 + l.tcs_stride * t;
+            const int n = snprintf(text + at, capacity - at, "tcs%u en=0x%x cmd0=0x%x:0x%x\n", t, base[(tcs + l.cmd_enable) / 4],
+                                   base[(tcs + l.cmd_addr) / 4], base[(tcs + l.cmd_data) / 4]);
+            if (n > 0) at += static_cast<unsigned>(n);
+        }
+        rsc->release();
     }
     IOMemoryMap *shared = map(kSmem, kSmemSize);
     if (!shared) return 0;

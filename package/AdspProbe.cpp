@@ -552,6 +552,9 @@ void pumpSends() {
 
 // ---- the bring-up ----
 bool gIrq;
+constexpr uint32_t kDoorbells[3] = {QCOM_IPCC_CLIENT_LPASS << 16 | QCOM_IPCC_SIGNAL_SMP2P,
+                                    QCOM_IPCC_CLIENT_LPASS << 16 | QCOM_IPCC_SIGNAL_GLINK_QMP,
+                                    QCOM_IPCC_CLIENT_AOP << 16 | QCOM_IPCC_SIGNAL_GLINK_QMP};
 bool attachIrqs() {
     if (!armcpu_spi_attach) return false;
     int rc = 0;
@@ -562,13 +565,38 @@ bool attachIrqs() {
     }
     if (rc) {fail(StDoorbells, rc); return false;}
     if (armcpu_spi_attach(32 + kSpiRsc, false, rscIrq, nullptr, nullptr, nullptr)) native_adsp_stats[15] |= 0x80 << 16;
-    const uint32_t enable[3] = {qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P),
-                                qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP),
-                                qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP)};
-    for (uint32_t id : enable) wr(gIpcc, QCOM_IPCC_RECV_ENABLE, id);
+    for (uint32_t id : kDoorbells) wr(gIpcc, QCOM_IPCC_RECV_ENABLE, id);
     gIrq = true;
     return true;
 }
+
+}  // namespace
+// ---- Platform sleep with the modem as a wake source (FuxiSleep.cpp, kern.unixnu_sleep_modem_wake) ----
+// Linux ends a suspend on any GLINK message that arrives after the devices' interrupts went off (qcom_glink_native.c should_wake,
+// pm_system_wakeup). The three doorbells of the ADSP and the AOP are off for the sleep (qcom_ipcc.c qcom_ipcc_mask_irq): the ADSP
+// sends sensor and battery messages all the time. Boot core, interrupts masked, the other cores off, except the resume.
+extern "C" int fuxi_ipcc_sleep_enter(void) {
+    if (!gIrq) return 0;
+    for (uint32_t id : kDoorbells) wr(gIpcc, QCOM_IPCC_RECV_DISABLE, id);
+    __asm__ volatile("dsb sy" ::: "memory");
+    return 1;
+}
+// A doorbell of the modem (client 2) is pending; it stays so for ipccIrq.
+extern "C" int fuxi_ipcc_sleep_should_wake(void) {
+    if (!gIrq) return 0;
+    const uint32_t id = rd(gIpcc, QCOM_IPCC_RECV_ID);
+    return id != QCOM_IPCC_NONE && id >> 16 == 2u;
+}
+extern "C" void fuxi_ipcc_sleep_leave(void) {
+    if (!gIrq) return;
+    for (uint32_t id : kDoorbells) wr(gIpcc, QCOM_IPCC_RECV_ENABLE, id);
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+// Threads run again: look at all three once, whatever their doorbells say.
+extern "C" void fuxi_ipcc_sleep_resume(void) {
+    if (gIrq) wake(kEvSmp2p | kEvGlink | kEvAop);
+}
+namespace {
 
 // The firmware comes from the device's own firmware partition ("modem:", read in place) or, with adsp-fw=DIR, from DIR/adsp.mbn
 // and DIR/adsp_dtb.mbn on a mounted volume. Without the argument the partition is tried first, then the two directories files may be

@@ -37,6 +37,7 @@ extern "C" {volatile int32_t native_buttons_stats[10];}
 // [0] state (0 not set up, 1 ready, negative: the step that failed), [1] alarms armed, [2] alarms fired, [3] last arm result, [4] alarm
 // APID, [5] the RTC counter at the last arm, [6] the alarm value, [7] last control readback
 extern "C" {volatile int32_t fuxi_rtc_alarm_stats[8];}
+extern "C" {volatile uint32_t fuxi_power_key_edges;}   // presses and releases of the power key taken by the interrupt handler
 
 namespace {
 constexpr uint64_t kCore = 0xc400000, kObsrvr = 0xc440000, kChnls = 0xc500000, kIntr = 0xc4c0000, kCnfg = 0xc42d000, kPdc = 0xb220000;
@@ -173,7 +174,7 @@ void buttonsIrq(void *) {
             *apidReg(apid, kIrqClear) = status;
             if (status) br_write8(gChn.va, apid, kLatchedClr, (uint8_t)status);
             uint32_t edges = 0;
-            if (apid == gPon) {if (status & kPowerBit) edges |= kReportPower; if (status & kResinBit) edges |= kReportVolumeDown;}
+            if (apid == gPon) {if (status & kPowerBit) {edges |= kReportPower; __atomic_fetch_add(&fuxi_power_key_edges, 1u, __ATOMIC_RELEASE);} if (status & kResinBit) edges |= kReportVolumeDown;}
             else if (status & kGpioBit) edges |= kReportVolumeUp;
             __atomic_fetch_or(&gEdges, edges, __ATOMIC_RELEASE);
             ours = true;
