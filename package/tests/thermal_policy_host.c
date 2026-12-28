@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Host ASan/UBSan test for ThermalPolicy.h, GpuDcvsPolicy.h, and CpuFreqSnapshot.h
- * (MiCode kalama-thermal.dtsi DDR 90/5, xo-therm 78/8 & 80/10 hysteresis, GPU 95/5 single-source-of-truth,
- * CPU E-first thermal shedding, SM8550 silicon curves, gold shed). */
+ * (xo-therm 78/8 & 80/10 hysteresis, GPU 95/5 single-source-of-truth,
+ * gold shed). */
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -9,52 +9,9 @@
 #include "GpuDcvsPolicy.h"
 #include "CpuFreqSnapshot.h"
 
-static void test_cpu_thermal_caps(void)
+static void test_xo_tier(void)
 {
-    /* SM8550 non-turbo max kHz: d0=2016000, d1=2803200, d2=2956800, e_floor=768000 (MiCode / UniXNU-sheng). */
     assert(FUXI_THERM_BOOST_MAX_MC == 95000);
-    assert(sheng_thermal_domain_cap_pct(0, 80000, 94999, 0, 0, 1, 0) == 100u);
-    assert(sheng_thermal_domain_cap_pct(1, 97999, 97999, 0, 0, 1, 0) == 100u);
-    assert(sheng_thermal_domain_cap_pct(2, 99999, 99999, 0, 0, 1, 0) == 100u);
-
-    /* E-cluster (d0, separate VDD_APC0 rail) decoupled from VDD_APC1 p_lmh_active and mild p_hot_mc < 95 C. */
-    assert(sheng_thermal_domain_cap_pct(0, 80000, 94999, 0, 1, 1, 0) == 100u);
-    assert(sheng_thermal_domain_cap_pct(0, 89999, 94999, 0, 1, 1, 0) == 100u);
-    assert(sheng_thermal_domain_cap_pct(0, 90000, 85000, 0, 0, 1, 0) == 89u);
-    assert(sheng_thermal_domain_cap_pct(0, 80000, 95000, 0, 0, 1, 0) == 89u);
-    assert(sheng_thermal_domain_cap_pct(0, 94000, 85000, 0, 0, 1, 0) == 83u);
-    assert(sheng_thermal_domain_cap_pct(0, 80000, 98000, 0, 0, 1, 0) == 83u);
-    assert(sheng_thermal_domain_cap_pct(0, 98000, 85000, 0, 0, 1, 0) == 73u);
-    assert(sheng_thermal_domain_cap_pct(0, 80000, 102000, 0, 0, 1, 0) == 73u);
-
-    /* Monotonicity across 60..115 C for d1 (98..106 -> 100..65%) and d2 (100..107 -> 100..65%). */
-    uint32_t prev1 = 100u, prev2 = 100u;
-    for (int32_t mc = 60000; mc <= 115000; mc += 500) {
-        const uint32_t p1 = sheng_thermal_domain_cap_pct(1, mc, mc, 0, 0, 1, 0);
-        const uint32_t p2 = sheng_thermal_domain_cap_pct(2, mc, mc, 0, 0, 1, 0);
-        assert(p1 <= prev1 && p1 >= 65u);
-        assert(p2 <= prev2 && p2 >= 65u);
-        prev1 = p1;
-        prev2 = p2;
-    }
-    assert(sheng_thermal_domain_cap_pct(1, 98000, 98000, 0, 0, 1, 0) == 100u);
-    assert(sheng_thermal_domain_cap_pct(1, 106000, 106000, 0, 0, 1, 0) == 65u);
-    assert(sheng_thermal_domain_cap_pct(2, 100000, 100000, 0, 0, 1, 0) == 100u);
-    assert(sheng_thermal_domain_cap_pct(2, 107000, 107000, 0, 0, 1, 0) == 65u);
-
-    /* MiCode kalama-thermal.dtsi ddr0-config hysteresis (90 C trip, < 85 C clear). */
-    int mem_active = 0;
-    sheng_thermal_mem_update(&mem_active, 89999);
-    assert(mem_active == 0);
-    sheng_thermal_mem_update(&mem_active, 90000);
-    assert(mem_active == 1);
-    sheng_thermal_mem_update(&mem_active, 85000);
-    assert(mem_active == 1);
-    assert(sheng_thermal_domain_cap_pct(1, 70000, 70000, 0, 0, 1, mem_active) == 85u);
-    assert(sheng_thermal_domain_cap_pct(2, 70000, 70000, 0, 0, 1, mem_active) == 85u);
-    assert(sheng_thermal_domain_cap_pct(0, 65000, 70000, 0, 0, 1, mem_active) == 66u);
-    sheng_thermal_mem_update(&mem_active, 84999);
-    assert(mem_active == 0);
 
     /* Stateful pmk8550_xo_therm hysteresis (MiCode kalama-thermal.dtsi: 78 C/8 C hyst & 80 C/10 C hyst). */
     uint8_t xo_tier = 0u;
@@ -69,20 +26,6 @@ static void test_cpu_thermal_caps(void)
     assert(fuxi_thermal_xo_update(&xo_tier, 69999) == 0u && xo_tier == 0u);
     assert(fuxi_thermal_xo_update(&xo_tier, 80000) == 2u && xo_tier == 2u);
     assert(fuxi_thermal_xo_update(&xo_tier, THERMAL_NONE) == 0u && xo_tier == 0u);
-
-    /* E-cluster never drops below spinlock-safe gEFloorKHz even under TRAPPING (3) or SLEEPING (4). */
-    assert(sheng_thermal_domain_cap_khz(0, 2016000, 768000, 108000, 108000, 3, 1, 1, 1) == 768000u);
-    assert(sheng_thermal_domain_cap_khz(0, 2016000, 768000, 110000, 110000, 4, 1, 1, 1) == 768000u);
-    assert(sheng_thermal_domain_cap_pct(1, 80000, 80000, 3, 0, 1, 0) == 65u);
-    assert(sheng_thermal_domain_cap_pct(2, 80000, 80000, 3, 0, 1, 0) == 65u);
-    assert(sheng_thermal_domain_cap_pct(1, 80000, 80000, 4, 0, 1, 0) == 50u);
-    assert(sheng_thermal_domain_cap_pct(2, 80000, 80000, 4, 0, 1, 0) == 50u);
-
-    /* Verify d0 kHz headroom on 2016 MHz LUT: 100% < 95 C, 89% -> 1794.24, 83% -> 1673.28, 73% -> 1471.68. */
-    assert(sheng_thermal_domain_cap_khz(0, 2016000, 768000, 80000, 94000, 0, 1, 1, 0) == 2016000u);
-    assert(sheng_thermal_domain_cap_khz(0, 2016000, 768000, 80000, 95000, 0, 0, 1, 0) == 1794240u);
-    assert(sheng_thermal_domain_cap_khz(0, 2016000, 768000, 80000, 98000, 0, 0, 1, 0) == 1673280u);
-    assert(sheng_thermal_domain_cap_khz(0, 2016000, 768000, 80000, 102000, 0, 0, 1, 0) == 1471680u);
 
     /* Panel-off park mode OFF preserves all 8 cores (0xFFu). */
     assert(sheng_cpufreq_panel_off_rec_mask(SHENG_CPUFREQ_PANEL_PARK_OFF, 1u, SHENG_CPUFREQ_PANEL_PARK_HOLD_NS, 0, 1) == SHENG_CPU_MASK_ALL);
@@ -311,13 +254,13 @@ static void test_idle_framing(void)
 
 int main(void)
 {
-    test_cpu_thermal_caps();
+    test_xo_tier();
     test_idle_framing();
     test_d0_framing_cap();
     test_d1_lmh_cap();
     test_gold_shed_policy();
     test_gpu_thermal_and_dcvs();
     test_snapshot_freshness();
-    printf("PASS: thermal_policy_host (MiCode DDR 90/5, xo-therm 78/8 & 80/10, GPU 95/5 GpuDcvsPolicy, SM8550 CPU curves, gold shed)\n");
+    printf("PASS: thermal_policy_host (xo-therm 78/8 & 80/10, GPU 95/5 GpuDcvsPolicy, gold shed)\n");
     return 0;
 }

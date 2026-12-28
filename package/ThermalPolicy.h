@@ -21,15 +21,9 @@ enum {
     FUXI_THERM_XO_WARN_HYST_MC   = 8000,
     FUXI_THERM_XO_CRIT_MC        = 80000,  /* pmk8550_xo_therm critical hotplug/clamp (hyst 10 C -> clears < 70 C) */
     FUXI_THERM_XO_CRIT_HYST_MC   = 10000,
-    FUXI_THERM_DDR_TRIP_MC       = 90000,  /* kalama-thermal.dtsi ddr0-config trip (hyst 5 C -> clears < 85 C) */
-    FUXI_THERM_DDR_CLEAR_MC      = 85000,
     FUXI_THERM_GPU_CRIT_MC       = 95000,  /* kalama-thermal.dtsi gpuss-0..7 (hyst 5 C; enforced by GpuDcvsPolicy.h) */
     FUXI_THERM_MODEM_WARN_MC     = 102000, /* SDX70 MPSS passive ceiling (modem-only, does not clamp CPU/GPU) */
-    FUXI_THERM_MODEM_CRIT_MC     = 105000, /* SDX70 MPSS critical ceiling (modem-only, does not clamp CPU/GPU) */
-    FUXI_THERM_GOLD_WARN_MC      = 108000, /* Gold/Prime passive emergency */
-    FUXI_THERM_GOLD_CRIT_MC      = 110000, /* Gold/Prime critical shutdown */
-    FUXI_THERM_SILVER_WARN_MC    = 110000, /* Silver passive emergency */
-    FUXI_THERM_SILVER_CRIT_MC    = 112000  /* Silver critical shutdown */
+    FUXI_THERM_MODEM_CRIT_MC     = 105000  /* SDX70 MPSS critical ceiling (modem-only, does not clamp CPU/GPU) */
 };
 
 /* Check thermal snapshot freshness, tolerating <= 100 ms forward clock skew. */
@@ -42,19 +36,6 @@ static inline int sheng_thermal_snapshot_fresh(
     if (!sample_count || !sample_ns) return 0;
     if (now_ns >= sample_ns) return (now_ns - sample_ns) <= max_age_ns;
     return (sample_ns - now_ns) <= 100000000ull;
-}
-
-/* Update DDR/mem-thermal hysteresis state (MiCode kalama-thermal.dtsi ddr0-config: trip 90 C, clear < 85 C). */
-static inline void sheng_thermal_mem_update(int *active, int32_t mem_mc)
-{
-    if (!active) return;
-    if (mem_mc == THERMAL_NONE) {
-        *active = 0;
-    } else if (mem_mc >= FUXI_THERM_DDR_TRIP_MC) {
-        *active = 1;
-    } else if (mem_mc < FUXI_THERM_DDR_CLEAR_MC) {
-        *active = 0;
-    }
 }
 
 /* Update stateful pmk8550_xo_therm hysteresis tier (MiCode kalama-thermal.dtsi xo-therm):
@@ -97,84 +78,6 @@ static inline int sheng_cpufreq_heavy_framing(
     if (d2_busy_pm >= 350u || d1_busy_pm >= 400u || sum_busy_pm >= 1800u) return 1;
     if (boost && (d2_busy_pm >= 150u || d1_busy_pm >= 200u)) return 1;
     return 0;
-}
-
-/* Domain-aware active thermal cap (% of non-turbo max), aligned with SM8550 silicon / MiCode kalama-thermal.dtsi
- * and UniXNU-sheng:
- * - Board safety overrides always win: SLEEPING (4) -> E floor / P 50%; TRAPPING (3) -> E floor / P 65%.
- * - E-cluster (d0, 3xA510 on separate VDD_APC0 rail) sheds progressively at d0 90/94/98 C or P 95/98/102 C.
- * - Gold (d1) stays 100% below 98 C and ramps smoothly 100% -> 65% across 98..106 C (HW LMh regulates sub-ms).
- * - Prime (d2) stays 100% below 100 C and ramps smoothly 100% -> 65% across 100..107 C.
- * - DDR mem-thermal active (>= 90 C, clears < 85 C) bounds d1/d2 to <= 85% and d0 to <= 66%. */
-static inline uint32_t sheng_thermal_domain_cap_pct(
-    unsigned domain,
-    int32_t domain_mc,
-    int32_t p_hot_mc,
-    uint32_t pressure_level,
-    int p_lmh_active,
-    int e_shed_enabled,
-    int mem_thermal_active)
-{
-    if (pressure_level >= 4u) return domain == 0u ? 0u : 50u;
-    if (pressure_level == 3u) return domain == 0u ? 0u : 65u;
-
-    uint32_t pct = 100u;
-    if (domain == 0u) {
-        if (e_shed_enabled) {
-            (void)p_lmh_active;
-            if ((domain_mc != THERMAL_NONE && domain_mc >= 98000) ||
-                (p_hot_mc != THERMAL_NONE && p_hot_mc >= 102000)) {
-                pct = 73u;
-            } else if ((domain_mc != THERMAL_NONE && domain_mc >= 94000) ||
-                       (p_hot_mc != THERMAL_NONE && p_hot_mc >= 98000)) {
-                pct = 83u;
-            } else if ((domain_mc != THERMAL_NONE && domain_mc >= 90000) ||
-                       (p_hot_mc != THERMAL_NONE && p_hot_mc >= 95000)) {
-                pct = 89u;
-            }
-        } else if (domain_mc != THERMAL_NONE && domain_mc >= 98000) {
-            if (domain_mc >= 106000) pct = 65u;
-            else pct = 100u - (uint32_t)(((uint64_t)(domain_mc - 98000) * 35ull) / 8000ull);
-        }
-        if (mem_thermal_active && pct > 66u) pct = 66u;
-        return pct;
-    }
-
-    if (domain == 1u) {
-        if (domain_mc != THERMAL_NONE && domain_mc >= 98000) {
-            if (domain_mc >= 106000) pct = 65u;
-            else pct = 100u - (uint32_t)(((uint64_t)(domain_mc - 98000) * 35ull) / 8000ull);
-        }
-    } else {
-        if (domain_mc != THERMAL_NONE && domain_mc >= 100000) {
-            if (domain_mc >= 107000) pct = 65u;
-            else pct = 100u - (uint32_t)(((uint64_t)(domain_mc - 100000) * 35ull) / 7000ull);
-        }
-    }
-
-    if (mem_thermal_active && pct > 85u) pct = 85u;
-    return pct;
-}
-
-static inline uint32_t sheng_thermal_domain_cap_khz(
-    unsigned domain,
-    uint32_t non_turbo_max_khz,
-    uint32_t e_floor_khz,
-    int32_t domain_mc,
-    int32_t p_hot_mc,
-    uint32_t pressure_level,
-    int p_lmh_active,
-    int e_shed_enabled,
-    int mem_thermal_active)
-{
-    const uint32_t pct = sheng_thermal_domain_cap_pct(
-        domain, domain_mc, p_hot_mc, pressure_level, p_lmh_active, e_shed_enabled, mem_thermal_active);
-    uint64_t cap = ((uint64_t)non_turbo_max_khz * (uint64_t)pct) / 100ull;
-    if (domain == 0u && e_floor_khz && non_turbo_max_khz >= 1500000u && cap < e_floor_khz) {
-        cap = e_floor_khz;
-    }
-    if (cap > non_turbo_max_khz) cap = non_turbo_max_khz;
-    return (uint32_t)cap;
 }
 
 /* Sustained 3D / GPU-render workload detector (UniXNU SM8550 parity). */

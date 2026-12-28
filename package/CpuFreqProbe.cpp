@@ -317,10 +317,10 @@ bool gD2ShedTurbo = false;
 uint32_t gAppliedRecMask = SHENG_CPU_MASK_ALL;
 volatile uint32_t gAppliedPsciParkedMask = 0u;
 uint32_t gD1LmhCapKHz = 2323200u;
-int gMemThermalActive = 0;
+bool gSkinLimit = true;
 int32_t gBoostMaxMc = 95000, gBoostResumeMc = 90000;
 bool gBoostThermalLatched[3];
-constexpr int32_t kThermalNone = (-2147483647 - 1);
+constexpr int32_t kThermalNone = THERMAL_NONE;
 
 struct BcmInfo {
     uint32_t address, unit;
@@ -359,7 +359,8 @@ struct MemBcmSnapshot {
 struct CpuSnapshot {
     uint64_t sequence, sampleNs, intervalNs;
     uint32_t mode, busyValid, flags, cpuBusyPm[kCpus];
-    uint32_t powerMode, panelOff, thermalLevel;
+    uint32_t powerMode, panelOff, thermalLevel, skinKHz[3], ddrHotSteps, heatPaused;
+    int32_t skinMc;
     DomainSnapshot domain[3];
     L3Snapshot l3;
     MemBcmSnapshot memBcm;
@@ -726,7 +727,6 @@ bool boostAdmitted(unsigned d, uint64_t nowNs, uint32_t stateKHz, uint32_t voted
             return false;
         }
     } else {
-        if (gMemThermalActive || (snap.mem_mc != kThermalNone && snap.mem_mc >= 90000)) return false;
         // Clear pending HW LMh IRQ and skip boost this window without sticky thermal latch; ignore unmapped GIC (2).
         if (snap.lmh_pending[d] == 1u) {
             if (gDomain[d].va) wr32(gDomain[d].va, kRegIntrClr, kIntrClrLmh);
@@ -743,15 +743,6 @@ bool boostAdmitted(unsigned d, uint64_t nowNs, uint32_t stateKHz, uint32_t voted
         gBoostThermalLatched[d] = false;
     }
     return true;
-}
-
-// Monotonic active thermal cap (% of non-turbo max): 100% below 90 C (unless over_any -> 75%),
-// linearly ramping 75% -> 50% across 90..95 C and clamped to 50% at >= 95 C.
-uint32_t thermalCapPercent(int32_t mc, bool overAny) {
-    if (mc == kThermalNone) return 100u;
-    if (mc >= 95000) return 50u;
-    if (mc >= 90000) return 75u - (uint32_t)(((uint64_t)(mc - 90000) * 25ull) / 5000ull);
-    return overAny ? 75u : 100u;
 }
 
 void buildLevels(unsigned d) {
@@ -806,10 +797,8 @@ unsigned findLevelAtForVoted(const Levels &l, int voted) {
     return 0;
 }
 
-sheng_cpufreq_policy currentPolicy(uint32_t thermalLevelOverride = UINT32_MAX) {
-    const uint32_t rawTherm = thermalLevelOverride != UINT32_MAX ? thermalLevelOverride : readThermalLevel();
-    const uint32_t policyTherm = gThermalLegacy ? rawTherm : (rawTherm >= 3u ? rawTherm : 0u);
-    return sheng_cpufreq_compute_policy_ex(readPowerMode(), readPanelOff(), policyTherm,
+sheng_cpufreq_policy currentPolicy() {
+    return sheng_cpufreq_compute_policy_ex(readPowerMode(), readPanelOff(),
                                            gFramePct, gFramePctP, gFramePctPrime,
                                            gPanelOffSave ? 1u : 0u);
 }
@@ -943,6 +932,9 @@ void governorThread(void *, wait_result_t) {
     sheng_render_workload_state renderWorkloadSt = {};
     sheng_game_knee_state gameKneeSt = {};
     uint32_t curRecMask = SHENG_CPU_MASK_ALL;
+    fuxi_skin_state skinSt = {};
+    fuxi_ddr_hot_state ddrHotSt = {};
+    uint32_t heatPaused = 0;
     uint64_t panelOffQuietNs = 0;
     uint32_t curPsciParkedMask = 0u;
     uint64_t brightQuietNs = 0;
@@ -1027,7 +1019,7 @@ void governorThread(void *, wait_result_t) {
         const uint32_t powerMode = readPowerMode();
         const bool panelOff = readPanelOff() != 0;
         const uint32_t liveThermLevel = readThermalLevel();
-        const sheng_cpufreq_policy policy = currentPolicy(liveThermLevel);
+        const sheng_cpufreq_policy policy = currentPolicy();
         if (&sheng_sched_low_power)
             __atomic_store_n(&sheng_sched_low_power, policy.sched_low_power ? 1u : 0u, __ATOMIC_RELEASE);
         const uint32_t nowHid = hidActivity();
@@ -1106,9 +1098,14 @@ void governorThread(void *, wait_result_t) {
         if (tsnapFresh) {
             lastValidTsnap = tsnap;
             haveLastValidTsnap = true;
-            sheng_thermal_mem_update(&gMemThermalActive, tsnap.mem_mc);
+            heatPaused = fuxi_cpu_pause_update(heatPaused, tsnap.core_mc);
+            fuxi_ddr_hot_update(&ddrHotSt, tsnap.sample_count, tsnap.mem_mc, kLutEntries);
         }
         const ShengThermalBoostSnapshot *capSnap = tsnapFresh ? &tsnap : (haveLastValidTsnap ? &lastValidTsnap : nullptr);
+        uint32_t skinKHz[3] = {};
+        fuxi_skin_update(&skinSt, gSkinLimit && capSnap ? capSnap->skin_mc : kThermalNone, powerMode == SHENG_PM_HIGH_POWER, skinKHz);
+        const uint32_t heatMask = SHENG_CPU_MASK_ALL & ~(heatPaused | (skinSt.ccc ? (uint32_t)FUXI_SKIN_CCC_CPUS : 0u) |
+            (capSnap && capSnap->xo_tier ? (uint32_t)FUXI_XO_PAUSE_CPUS : 0u));
         const uint32_t snapPressure = capSnap ? capSnap->pressure_level : 0u;
         const uint32_t effPressure = snapPressure > liveThermLevel ? snapPressure : liveThermLevel;
         int32_t pHotMc = kThermalNone;
@@ -1179,7 +1176,6 @@ void governorThread(void *, wait_result_t) {
             renderFraming ? 1 : 0, (uint32_t)busy[2],
             d2Clipped ? 1 : 0, d2Stage2Clip ? 1 : 0, d1HotCores,
             effPressure, ns, gpuBusyPm, d1SumBusy);
-        const uint8_t effPolicyThermPct = gThermalLegacy ? policy.thermal_pct : 100u;
         const uint32_t brightSave = __atomic_load_n(&sheng_bright_save, __ATOMIC_ACQUIRE);
         brightQuiet = sheng_cpufreq_bright_quiet_step(
             &brightQuietNs, &brightBurstCount, ns, brightSave, panelOff ? 1u : 0u, powerMode,
@@ -1198,12 +1194,22 @@ void governorThread(void *, wait_result_t) {
                 buildLevels(d);
                 if (!l.count) {snapshotDomain(d, true, false, (uint32_t)busy[d]); continue;}
                 w.preKHz = (rd32(w.va, kRegDomainState) & 0xff) * kXoKHz;
-                cur[d] = sheng_cpufreq_effective_max_index(l.khz, l.count, d, policy.max_khz[d], effPolicyThermPct, effEFloorKHz);
+                cur[d] = sheng_cpufreq_effective_max_index(l.khz, l.count, d, policy.max_khz[d], effEFloorKHz);
                 setLevel(d, cur[d]);
                 ready[d] = true;
             }
             const unsigned nonTurboMax = l.count - 1;
-            const unsigned effMax = sheng_cpufreq_effective_max_index(l.khz, l.count, d, policy.max_khz[d], effPolicyThermPct, effEFloorKHz);
+            unsigned effMax = sheng_cpufreq_effective_max_index(l.khz, l.count, d, policy.max_khz[d], effEFloorKHz);
+            bool heatLimited = false;
+            if (skinKHz[d] && skinKHz[d] < l.khz[effMax]) {
+                while (effMax > 0 && l.khz[effMax] > skinKHz[d]) --effMax;
+                heatLimited = true;
+            }
+            if (d > 0 && ddrHotSt.steps) {
+                const unsigned hotMax = nonTurboMax > ddrHotSt.steps ? nonTurboMax - ddrHotSt.steps : 0u;
+                if (hotMax < effMax) effMax = hotMax;
+                heatLimited = true;
+            }
             const uint32_t curKHz = levelKHz(l, cur[d]);
             const uint32_t stateKHz = (rd32(w.va, kRegDomainState) & 0xff) * kXoKHz;
             unsigned want = effMax;
@@ -1268,38 +1274,14 @@ void governorThread(void *, wait_result_t) {
             const bool d2ShedTurboOk = gD2ShedTurbo && goldShedSt.active && !d2Clipped && shedCoresQuiet;
             const bool d2MultiGoldRailBlock = (!gThermalLegacy && d == 2 && gD1LmhCapKHz && heavyFraming &&
                 ((d1HotCores >= 2u && !d2ShedTurboOk) || (goldShedSt.active && d2Clipped)));
-            const bool boostAllowed = policy.allow_turbo != 0 && gBoostEnabled && l.hasBoost &&
+            const bool boostAllowed = !heatLimited && policy.allow_turbo != 0 && gBoostEnabled && l.hasBoost &&
                 boostAdmitted(d, thermNowNs, stateKHz, w.voted >= 0 ? w.votedKHz : 0,
                               &sheng_thermal_boost_snapshot ? &tsnap : nullptr, tsnapHave) &&
                 !d2MultiGoldRailBlock && !((gameKneeActive || antiLmhActive) && d > 0u);
             const uint64_t boostBusyMin = (!gThermalLegacy && d == 2) ? 750ull : 900ull;
             if (boostAllowed && busy[d] >= boostBusyMin)
                 want = l.count;
-            // Monotonic active thermal ceiling applied AFTER boostAllowed (verified via fresh snapshot).
             bool thermalUrgent = false;
-            if (capSnap) {
-                if (gThermalLegacy) {
-                    const uint32_t pct = thermalCapPercent(capSnap->cpu_mc[d], capSnap->over_any != 0);
-                    if (pct < 100u) {
-                        const uint64_t capKHz = (uint64_t)l.khz[nonTurboMax] * pct / 100ull;
-                        const unsigned minSafe = sheng_cpufreq_min_safe_index(l.khz, l.count, d, effEFloorKHz);
-                        if (want > nonTurboMax) want = nonTurboMax;
-                        while (want > minSafe && l.khz[want] > capKHz) --want;
-                    }
-                } else {
-                    const uint32_t capKHz = sheng_thermal_domain_cap_khz(
-                        d, l.khz[nonTurboMax], effEFloorKHz, capSnap->cpu_mc[d], pHotMc,
-                        effPressure, pLmhActive ? 1 : 0, gEShedEnabled ? 1 : 0, gMemThermalActive);
-                    if (capKHz < l.khz[nonTurboMax]) {
-                        if (want > nonTurboMax) want = nonTurboMax;
-                        while (want > 0 && l.khz[want] > capKHz) --want;
-                        if (d == 0 && effEFloorKHz && l.khz[nonTurboMax] >= 1500000) {
-                            while (want + 1 < l.count && l.khz[want] < effEFloorKHz) ++want;
-                        }
-                        if (effPressure >= 3u) thermalUrgent = true;
-                    }
-                }
-            }
             if (d == 0 && !gThermalLegacy && gEShedEnabled) {
                 const uint32_t d0Cap = sheng_d0_framing_cap_khz(
                     l.khz[nonTurboMax], effEFloorKHz, 1, renderFraming ? 1 : 0,
@@ -1381,6 +1363,10 @@ void governorThread(void *, wait_result_t) {
         }
         snapshotL3();
         snapshotMemBcm();
+        gSnapshot.skinMc = capSnap ? capSnap->skin_mc : kThermalNone;
+        for (unsigned d = 0; d < 3; ++d) gSnapshot.skinKHz[d] = skinKHz[d];
+        gSnapshot.ddrHotSteps = ddrHotSt.steps;
+        gSnapshot.heatPaused = SHENG_CPU_MASK_ALL & ~heatMask;
         IOLockUnlock(gLock);
         if (panelOff != gLastAwdlPanelOff) {
             gLastAwdlPanelOff = panelOff;
@@ -1397,7 +1383,7 @@ void governorThread(void *, wait_result_t) {
         const uint32_t panelParkMask = sheng_cpufreq_panel_off_rec_mask(
             parkMode, panelOff ? 1u : 0u, panelOffQuietNs, sleepingNow ? 1 : 0, schedReady ? 1 : 0);
         const bool wantPanelPark = (panelParkMask != SHENG_CPU_MASK_ALL);
-        const uint32_t effectiveRecMask = wantPanelPark ? panelParkMask : wantRecMask;
+        const uint32_t effectiveRecMask = (wantPanelPark ? panelParkMask : wantRecMask) & (schedReady ? heatMask : SHENG_CPU_MASK_ALL);
         const uint32_t wantPsciParkedMask = wantPanelPark ? (SHENG_CPU_MASK_ALL & ~panelParkMask) : 0u;
         if (wantPanelPark) {
             if (!spiParked && &armcpu_spi_park_to_boot) {
@@ -1444,6 +1430,7 @@ void governorThread(void *, wait_result_t) {
             // The camera and video drivers vote for their own network but not for LLCC and DDR.
             const bool mmClient = &fuxi_mm_rail_clients_mask && fuxi_mm_rail_clients_mask() != 0;
             if (mmClient) {ddr = FUXI_DDR_CAMERA_KHZ; llcc = FUXI_LLCC_CAMERA_KHZ;}
+            if (ddrHotSt.hot && ddr < FUXI_DDR_HOT_KHZ) ddr = FUXI_DDR_HOT_KHZ;
             const uint32_t ddrUp = ddr > gMemBcm.ddrKHz ? ddr : gMemBcm.ddrKHz;
             const uint32_t llccUp = llcc > gMemBcm.llccKHz ? llcc : gMemBcm.llccKHz;
             const bool lower = ddr < gMemBcm.ddrKHz || llcc < gMemBcm.llccKHz;
@@ -1536,14 +1523,15 @@ extern "C" size_t fuxi_cpufreq_snap_line(char *out, size_t capacity) {
     const uint32_t recMask = __atomic_load_n(&gAppliedRecMask, __ATOMIC_ACQUIRE);
     const uint32_t bq = __atomic_load_n(&gBrightQuietActive, __ATOMIC_ACQUIRE);
     static const char kFmt[] CF_RO_CONST =
-        "d0=%u/%uM(%u%%) d1=%u/%uM(%u%%) d2=%u/%uM(%u%%) l3=%uM llcc=%uM ddr=%uM(mc0=%u) fl=%u bq=%u rec=%#x";
+        "d0=%u/%uM(%u%%) d1=%u/%uM(%u%%) d2=%u/%uM(%u%%) l3=%uM llcc=%uM ddr=%uM(mc0=%u) fl=%u bq=%u rec=%#x | skin=%d max=%u/%u/%uM ddrhot=%u paused=%#x";
     const int n = snprintf(out, capacity, kFmt,
         s.domain[0].stateKHz / 1000u, s.domain[0].voteKHz / 1000u, s.domain[0].busyPm / 10u,
         s.domain[1].stateKHz / 1000u, s.domain[1].voteKHz / 1000u, s.domain[1].busyPm / 10u,
         s.domain[2].stateKHz / 1000u, s.domain[2].voteKHz / 1000u, s.domain[2].busyPm / 10u,
         s.l3.voteKHz / 1000u,
         s.memBcm.llccKHz / 1000u, s.memBcm.ddrKHz / 1000u, s.memBcm.mc0Vote,
-        (s.flags >> 1) & 1u, bq, recMask);
+        (s.flags >> 1) & 1u, bq, recMask, (int)s.skinMc, s.skinKHz[0] / 1000u, s.skinKHz[1] / 1000u, s.skinKHz[2] / 1000u,
+        s.ddrHotSteps, s.heatPaused);
     return n > 0 ? (size_t)n : 0;
 }
 
@@ -1696,7 +1684,10 @@ extern "C" void sheng_cpufreq_probe(void) {
         if (d1LmhCapMHz > 2803) d1LmhCapMHz = 2803;
         gD1LmhCapKHz = d1LmhCapMHz * 1000u + 999u;
     }
-    gMemThermalActive = 0;
+    unsigned skinLimit = 1;
+    static const char kArgSkin[] CF_RO_CONST = "cpufreq-skin";
+    PE_parse_boot_argn(kArgSkin, &skinLimit, sizeof(skinLimit));
+    gSkinLimit = (skinLimit != 0);
     boostResumeC = boostMaxC - (gThermalLegacy ? 7u : 3u);
     PE_parse_boot_argn("cpufreq-boost-resume-c", &boostResumeC, sizeof(boostResumeC));
     if (boostResumeC >= boostMaxC) boostResumeC = boostMaxC - 1;

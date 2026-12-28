@@ -38,10 +38,9 @@ enum {
 };
 #define SHENG_CPUFREQ_PANEL_PARK_HOLD_NS UINT64_C(1000000000)
 
-/* Effective governor policy computed purely from (power_mode, panel_off, thermal_level) and boot defaults. */
+/* Effective governor policy computed purely from (power_mode, panel_off) and boot defaults. */
 typedef struct {
     uint32_t max_khz[3];         /* 0 = uncapped non-turbo max; otherwise domain d ceiling in kHz */
-    uint8_t  thermal_pct;        /* percentage of non-turbo max allowed under thermal pressure (40..100) */
     uint8_t  allow_turbo;        /* 0 = disable turbo (l.count), 1 = allow turbo when boostAdmitted */
     uint8_t  hid_boost_mode;     /* 0 = none, 1 = gentle (60% of effMax, <=200ms), 2 = full effMax */
     uint8_t  allow_framing;      /* 0 = suppress frame floors, 1 = apply frame_pct[d] */
@@ -141,7 +140,6 @@ static inline int sheng_cpufreq_use_p_quiet_floor(
 static inline sheng_cpufreq_policy sheng_cpufreq_compute_policy_ex(
     uint32_t power_mode,
     uint32_t panel_off,
-    uint32_t thermal_level,
     uint32_t base_frame_e,
     uint32_t base_frame_p,
     uint32_t base_frame_prime,
@@ -151,7 +149,6 @@ static inline sheng_cpufreq_policy sheng_cpufreq_compute_policy_ex(
     p.max_khz[0] = 0u;
     p.max_khz[1] = 0u;
     p.max_khz[2] = 0u;
-    p.thermal_pct = 100u;
     p.allow_turbo = 1u;
     p.hid_boost_mode = SHENG_CPUFREQ_HID_FULL;
     p.allow_framing = 1u;
@@ -190,39 +187,18 @@ static inline sheng_cpufreq_policy sheng_cpufreq_compute_policy_ex(
         }
     }
 
-    if (thermal_level >= 1u) {
-        p.allow_turbo = 0u;
-        if (thermal_level == 1u) {
-            p.thermal_pct = 85u;
-        } else if (thermal_level == 2u) {
-            p.thermal_pct = 70u;
-            p.hid_boost_mode = sheng_cpufreq_u8_min(p.hid_boost_mode, SHENG_CPUFREQ_HID_GENTLE);
-        } else if (thermal_level == 3u) {
-            p.thermal_pct = 55u;
-            p.hid_boost_mode = SHENG_CPUFREQ_HID_NONE;
-            p.allow_framing = 0u;
-            p.allow_quiet_floor = 0u;
-        } else {
-            p.thermal_pct = 40u;
-            p.hid_boost_mode = SHENG_CPUFREQ_HID_NONE;
-            p.allow_framing = 0u;
-            p.allow_quiet_floor = 0u;
-        }
-    }
-
     return p;
 }
 
 static inline sheng_cpufreq_policy sheng_cpufreq_compute_policy(
     uint32_t power_mode,
     uint32_t panel_off,
-    uint32_t thermal_level,
     uint32_t base_frame_e,
     uint32_t base_frame_p,
     uint32_t base_frame_prime)
 {
     return sheng_cpufreq_compute_policy_ex(
-        power_mode, panel_off, thermal_level,
+        power_mode, panel_off,
         base_frame_e, base_frame_p, base_frame_prime, 1u);
 }
 
@@ -243,13 +219,12 @@ static inline unsigned sheng_cpufreq_min_safe_index(
     return 0u;
 }
 
-/* Highest non-turbo LUT index allowed under domain kHz ceiling and thermal percentage, never violating d0 E-floor. */
+/* Highest non-turbo LUT index allowed under domain kHz ceiling, never violating d0 E-floor. */
 static inline unsigned sheng_cpufreq_effective_max_index(
     const uint32_t *khz,
     unsigned count,
     unsigned domain,
     uint32_t max_khz,
-    uint8_t thermal_pct,
     uint32_t e_floor_khz)
 {
     if (!count || !khz) return 0u;
@@ -257,10 +232,6 @@ static inline unsigned sheng_cpufreq_effective_max_index(
     const unsigned min_idx = sheng_cpufreq_min_safe_index(khz, count, domain, e_floor_khz);
     uint32_t cap = khz[top];
     if (max_khz > 0u && max_khz < cap) cap = max_khz;
-    if (thermal_pct > 0u && thermal_pct < 100u) {
-        const uint32_t therm_cap = (uint32_t)((uint64_t)khz[top] * (uint64_t)thermal_pct / 100ull);
-        if (therm_cap < cap) cap = therm_cap;
-    }
     unsigned best = min_idx;
     for (unsigned i = min_idx; i <= top; ++i) {
         if (khz[i] <= cap) best = i;

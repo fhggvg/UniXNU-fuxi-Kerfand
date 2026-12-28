@@ -4,6 +4,7 @@
  *   [dt]  MiCode Xiaomi_Kernel_OpenSource fuxi device tree, qcom/kalama.dtsi and qcom/kalama-v2.dtsi; the DTB in vendor_boot.img of
  *         OS2.0.203.0.VMCCNXM has the same values.
  *   [src] MiCode Xiaomi_Kernel_OpenSource, branch fuxi-t-oss.
+ *   [thermald] odm/etc/thermal-normal.conf and thermal-per-normal.conf of OS2.0.203.0.VMCCNXM, the thermal daemon's tables.
  * Pure integer code without kernel dependencies. */
 #ifndef FUXI_CPU_DCVS_H
 #define FUXI_CPU_DCVS_H
@@ -90,4 +91,127 @@ enum { FUXI_BCM_ACV_ENABLE = 0x8 };
 /* A lower LLCC or DDR vote goes out once the higher one was not asked for this long (window_ms of the bandwidth monitors, stock
  * vendor/bin/init.kernel.post_boot-kalama.sh). */
 #define FUXI_MEM_DOWN_HOLD_NS UINT64_C(40000000)
+
+/* No temperature reading (THERMAL_NONE of ThermalProbe.h). */
+#define FUXI_TEMP_NONE INT32_MIN
+
+/* [thermald] VIRTUAL-SENSOR0, the case temperature: a weighted sum of four board thermistors and the battery, per mille, plus a
+ * constant, in millidegrees Celsius. The names are the thermal zones of [dt] fuxi-sm8550.dtsi: pa_therm0 is AMUX_THM4 (0x147),
+ * quiet_therm AMUX_THM1 (0x144), charger_therm0 AMUX_THM6 (0x149), cpu_therm AMUX_THM3 (0x146). */
+static inline int32_t fuxi_skin_mc(int32_t pa0_mc, int32_t quiet_mc, int32_t charger0_mc, int32_t cpu_mc, int32_t battery_mc)
+{
+    const int64_t sum = 134ll * pa0_mc + 79ll * quiet_mc - 76ll * charger0_mc + 238ll * cpu_mc + 510ll * battery_mc;
+    return (int32_t)(sum / 1000ll) + 3268;
+}
+/* [thermald] NORMAL-MONITOR-SENSOR0: the polling interval of the case temperature. */
+static inline uint32_t fuxi_skin_poll_ms(int32_t skin_mc)
+{
+    if (skin_mc == FUXI_TEMP_NONE || skin_mc >= 35000) return 1000u;
+    return skin_mc >= 30000 ? 5000u : 10000u;
+}
+
+/* [thermald] the *-SS-CPU0, -CPU3 and -CPU7 sections: the highest frequency of a domain by case temperature. A row applies from trig
+ * on and until the temperature is back at clr; the hottest applying row wins. */
+struct fuxi_skin_step { int32_t trig_mc, clr_mc; uint32_t khz; };
+static const struct fuxi_skin_step fuxi_skin_silver[] FUXI_DCVS_RO_CONST = {
+    { 45000, 43000, 1459200 }, { 48000, 46000, 1113600 },
+};
+static const struct fuxi_skin_step fuxi_skin_gold[] FUXI_DCVS_RO_CONST = {
+    { 25000, 23000, 2592000 }, { 39000, 37000, 1920000 }, { 41000, 39000, 1651200 }, { 42000, 41000, 1286400 },
+    { 43000, 42000, 1171200 }, { 45000, 44000, 1056000 }, { 46000, 45000, 940800 }, { 47000, 46000, 844800 },
+    { 48000, 47000, 729600 }, { 50000, 48000, 614400 },
+};
+static const struct fuxi_skin_step fuxi_skin_prime[] FUXI_DCVS_RO_CONST = {
+    { 25000, 23000, 2227200 }, { 39000, 37000, 1843200 }, { 41000, 39000, 1593600 }, { 42000, 41000, 1248000 },
+    { 43000, 42000, 1132800 }, { 45000, 44000, 1132800 }, { 46000, 45000, 998400 }, { 47000, 46000, 864000 },
+    { 48000, 47000, 729600 }, { 50000, 48000, 729600 },
+};
+/* The stock performance mode (thermal-per-normal.conf); its silver table equals the normal one. */
+static const struct fuxi_skin_step fuxi_skin_perf_gold[] FUXI_DCVS_RO_CONST = {
+    { 39000, 37000, 1920000 }, { 41000, 39000, 1651200 }, { 42000, 41000, 1286400 }, { 43000, 42000, 1171200 },
+    { 45000, 44000, 940800 }, { 46000, 45000, 940800 }, { 47000, 46000, 844800 }, { 48000, 47000, 729600 }, { 50000, 48000, 614400 },
+};
+static const struct fuxi_skin_step fuxi_skin_perf_prime[] FUXI_DCVS_RO_CONST = {
+    { 39000, 37000, 1843200 }, { 41000, 39000, 1593600 }, { 42000, 41000, 1248000 }, { 43000, 42000, 1132800 },
+    { 45000, 44000, 1132800 }, { 46000, 45000, 998400 }, { 47000, 46000, 864000 }, { 48000, 47000, 729600 }, { 50000, 48000, 729600 },
+};
+/* [thermald] NORMAL-MONITOR-CCC: CPUs 3, 4 and 7 are taken away. */
+enum { FUXI_SKIN_CCC_TRIG_MC = 50000, FUXI_SKIN_CCC_CLR_MC = 48000, FUXI_SKIN_CCC_CPUS = 0x98 };
+
+struct fuxi_skin_state {
+    uint16_t rows[FUXI_CPU_DOMAINS];    /* applying rows, one bit each */
+    uint8_t performance, ccc;
+};
+
+static inline uint32_t fuxi_skin_rows(uint16_t *rows, const struct fuxi_skin_step *steps, unsigned count, int32_t skin_mc)
+{
+    uint32_t khz = 0u;
+    for (unsigned i = 0; i < count; ++i) {
+        if (skin_mc >= steps[i].trig_mc) *rows |= (uint16_t)(1u << i);
+        else if (skin_mc <= steps[i].clr_mc) *rows &= (uint16_t)~(1u << i);
+        if (*rows & (1u << i)) khz = steps[i].khz;
+    }
+    return khz;
+}
+#define FUXI_SKIN_ROWS(rows, steps, mc) fuxi_skin_rows(rows, steps, (unsigned)(sizeof(steps) / sizeof((steps)[0])), mc)
+
+/* The frequency limits at a case temperature, 0 for none. Without a reading the limits are lifted. */
+static inline void fuxi_skin_update(struct fuxi_skin_state *st, int32_t skin_mc, int performance, uint32_t khz[FUXI_CPU_DOMAINS])
+{
+    const uint8_t perf = performance ? 1u : 0u;
+    if (st->performance != perf || skin_mc == FUXI_TEMP_NONE) {
+        for (unsigned d = 0; d < FUXI_CPU_DOMAINS; ++d) st->rows[d] = 0u;
+        st->performance = perf;
+    }
+    if (skin_mc == FUXI_TEMP_NONE) {
+        st->ccc = 0u;
+        for (unsigned d = 0; d < FUXI_CPU_DOMAINS; ++d) khz[d] = 0u;
+        return;
+    }
+    khz[0] = FUXI_SKIN_ROWS(&st->rows[0], fuxi_skin_silver, skin_mc);
+    khz[1] = perf ? FUXI_SKIN_ROWS(&st->rows[1], fuxi_skin_perf_gold, skin_mc) : FUXI_SKIN_ROWS(&st->rows[1], fuxi_skin_gold, skin_mc);
+    khz[2] = perf ? FUXI_SKIN_ROWS(&st->rows[2], fuxi_skin_perf_prime, skin_mc) : FUXI_SKIN_ROWS(&st->rows[2], fuxi_skin_prime, skin_mc);
+    if (skin_mc >= FUXI_SKIN_CCC_TRIG_MC) st->ccc = 1u;
+    else if (skin_mc <= FUXI_SKIN_CCC_CLR_MC) st->ccc = 0u;
+}
+
+/* [dt] kalama-thermal.dtsi cpu-0-1, cpu-0-2 and cpu-1-*: a CPU is paused by its own sensors, silver from 110 C and the others from
+ * 108 C, until it is below 100 C. CPU 0 has no such trip. Returns the paused CPUs, one bit each. */
+enum { FUXI_CPUS = 8, FUXI_CPU_PAUSE_SILVER_MC = 110000, FUXI_CPU_PAUSE_MC = 108000, FUXI_CPU_RESUME_MC = 100000 };
+static inline uint32_t fuxi_cpu_pause_update(uint32_t paused, const int32_t core_mc[FUXI_CPUS])
+{
+    for (unsigned c = 1; c < FUXI_CPUS; ++c) {
+        const int32_t trip = c < 3u ? FUXI_CPU_PAUSE_SILVER_MC : FUXI_CPU_PAUSE_MC;
+        if (core_mc[c] != FUXI_TEMP_NONE && core_mc[c] >= trip) paused |= 1u << c;
+        else if (core_mc[c] == FUXI_TEMP_NONE || core_mc[c] < FUXI_CPU_RESUME_MC) paused &= ~(1u << c);
+    }
+    return paused;
+}
+/* [dt] kalama-thermal-overlay.dtsi xo-therm: APC1_pause and the five hotplug maps, CPUs 3 to 7. */
+enum { FUXI_XO_PAUSE_CPUS = 0xf8 };
+
+/* [dt] kalama-thermal.dtsi ddr zone, 90 C: the gold and prime limits go down one frequency per sample while the temperature rises and
+ * back up one per sample while it falls below the trip ([src] drivers/thermal/gov_step_wise.c get_target_state), and DDR stays at
+ * 2092.8 MHz or more (ddr_cdev state 5; [src] drivers/thermal/qcom/ddr_cdev.c votes it as a minimum). */
+enum { FUXI_DDR_HOT_MC = 90000, FUXI_DDR_HOT_KHZ = 2092800 };
+struct fuxi_ddr_hot_state { int32_t last_mc; uint32_t sample; uint8_t steps, hot, seen; };
+static inline void fuxi_ddr_hot_update(struct fuxi_ddr_hot_state *st, uint32_t sample, int32_t mem_mc, unsigned max_steps)
+{
+    if (mem_mc == FUXI_TEMP_NONE) {
+        st->steps = st->hot = st->seen = 0u;
+        return;
+    }
+    if (st->seen && st->sample == sample) return;
+    const int rising = !st->seen || mem_mc > st->last_mc, falling = st->seen && mem_mc < st->last_mc;
+    if (mem_mc >= FUXI_DDR_HOT_MC) {
+        if ((rising || !st->hot) && st->steps < max_steps) st->steps++;
+        st->hot = 1u;
+    } else if (falling) {
+        if (st->steps) st->steps--;
+        st->hot = 0u;
+    }
+    st->last_mc = mem_mc;
+    st->sample = sample;
+    st->seen = 1u;
+}
 #endif
