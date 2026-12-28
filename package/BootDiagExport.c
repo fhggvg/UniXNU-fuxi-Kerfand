@@ -208,6 +208,37 @@ SYSCTL_PROC(_hw, OID_AUTO, unixnu_reboot_bootloader,
             CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
             unixnu_reboot_bootloader, "I", d_reboot_bootloader);
 
+// hw.fuxi_video: VideoToolbox's paravirtualized codecs since the boot (QcomIris kernel/VtHost.cpp) and the VPU (VideoProbe.cpp), read
+// only. Two readings a known time apart give the frames a second decoded and encoded.
+extern volatile uint32_t vt_host_sessions __attribute__((weak_import)), vt_host_frames_in __attribute__((weak_import)),
+    vt_host_frames_out __attribute__((weak_import)), vt_host_frames_dropped __attribute__((weak_import)),
+    vt_host_errors __attribute__((weak_import)), vt_host_error_stage __attribute__((weak_import));
+extern volatile int32_t vt_host_error_value __attribute__((weak_import));
+extern char vt_host_trace[8][112] __attribute__((weak_import));   // 8 with QCOM_IRIS_HEAP_TABLES
+extern volatile uint32_t vt_host_trace_count __attribute__((weak_import));
+extern char native_video_fw_error[6][200] __attribute__((weak_import));
+extern volatile uint32_t native_video_fw_errors __attribute__((weak_import));
+
+static int unixnu_fuxi_video SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&vt_host_sessions || !&vt_host_trace_count || !&native_video_fw_errors) return ENOTSUP;
+    char out[1536];
+    int at = snprintf(out, sizeof(out), "sessions=%u in=%u out=%u dropped=%u errors=%u last=%u/%d fwerrors=%u\n", vt_host_sessions,
+                      vt_host_frames_in, vt_host_frames_out, vt_host_frames_dropped, vt_host_errors, vt_host_error_stage,
+                      vt_host_error_value, native_video_fw_errors);
+    const uint32_t lines = vt_host_trace_count;
+    for (uint32_t i = lines > 8 ? lines - 8 : 0; i < lines && at < (int)sizeof(out) - 114; ++i)
+        at += snprintf(out + at, sizeof(out) - (size_t)at, "%.111s%s", vt_host_trace[i % 8],
+                       strnstr(vt_host_trace[i % 8], "\n", sizeof(vt_host_trace[0])) ? "" : "\n");
+    if (native_video_fw_errors && at < (int)sizeof(out) - 210)
+        at += snprintf(out + at, sizeof(out) - (size_t)at, "fw: %.199s\n", native_video_fw_error[0]);
+    return SYSCTL_OUT(req, out, (size_t)at + 1);
+}
+static const char d_fuxi_video[] BDE_DC = "Video codec sessions, frames, errors and the host's last lines";
+SYSCTL_PROC(_hw, OID_AUTO, fuxi_video,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_fuxi_video, "A", d_fuxi_video);
+
 /* TMP_CAMDBG: temporary live camera MMIO/bisect debug sysctl (removed after bring-up) */
 static int unixnu_fuxi_cam_dbg SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
