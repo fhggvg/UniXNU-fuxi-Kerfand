@@ -67,7 +67,7 @@ static const uint8_t thermal_group_of[THERMAL_CONTROLLERS][THERMAL_SENSORS] SHEN
 
 /* The hottest sensor of a CPU: CPUs 0 to 2 have one on the second controller, 3 to 6 two and 7 three on the first
  * (kalama-thermal.dtsi cpu-0-0 to cpu-0-2 and cpu-1-0 to cpu-1-10). */
-static inline int32_t thermal_core_mc(const volatile int32_t mc[THERMAL_CONTROLLERS][THERMAL_SENSORS], unsigned cpu)
+static inline int32_t thermal_core_mc(const volatile int32_t (*mc)[THERMAL_SENSORS], unsigned cpu)
 {
     const unsigned controller = cpu < 3 ? 1 : 0;
     const unsigned first = cpu < 3 ? 1 + cpu : 5 + 2 * (cpu - 3), count = cpu < 3 ? 1 : cpu < 7 ? 2 : 3;
