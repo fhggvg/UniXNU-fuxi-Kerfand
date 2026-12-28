@@ -847,7 +847,7 @@ static void fuxiStallDiagThread(void *, wait_result_t) {
                    &fuxi_mm_rail_active_mask ? fuxi_mm_rail_active_mask() : 0u,
                    &fuxi_mm_rail_clients_mask ? fuxi_mm_rail_clients_mask() : 0u);
             if (&armcpu_stats_row) {
-                char pbuf[256];
+                char pbuf[384];
                 if (armcpu_stats_row(1u, pbuf, (unsigned)sizeof pbuf) > 0u) {
                     printf("[fuxi-snap-pwr t=%us] %s\n", sec, pbuf);
                 }
