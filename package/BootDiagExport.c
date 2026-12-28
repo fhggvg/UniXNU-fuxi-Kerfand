@@ -19,6 +19,11 @@ extern bool fuxi_board_clock_monotonic_active(void) __attribute__((weak_import))
 extern int fuxi_board_clock_monotonic_usecs(uint64_t sample[2]) __attribute__((weak_import));
 extern int boot_reset_bootloader(char *text, unsigned cap) __attribute__((weak_import));
 extern int boot_reset_mark_bootloader(char *text, unsigned cap) __attribute__((weak_import));
+extern int fuxi_sleep_auto_control(int set, int value) __attribute__((weak_import));
+extern int fuxi_sleep_after_control(int set, int value) __attribute__((weak_import));
+extern int fuxi_sleep_test_control(int set, int value) __attribute__((weak_import));
+extern int fuxi_sleep_ack(void) __attribute__((weak_import));
+extern int fuxi_sleep_text(char *text, unsigned capacity) __attribute__((weak_import));
 /* TMP_CAMDBG */
 extern int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap) __attribute__((weak_import));
 
@@ -210,6 +215,67 @@ static const char d_reboot_bootloader[] BDE_DC =
 SYSCTL_PROC(_hw, OID_AUTO, unixnu_reboot_bootloader,
             CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
             unixnu_reboot_bootloader, "I", d_reboot_bootloader);
+
+// Platform sleep (FuxiSleep.cpp; its header lists the test stages).
+static int unixnu_sleep_int(struct sysctl_oid *oidp, struct sysctl_req *req, int (*control)(int, int)) {
+    int value = control(0, 0);
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    switch (control(1, value)) {
+    case 0: return 0;
+    case -1: return ENOTSUP;
+    case -2: return EINVAL;
+    case -3: return EBUSY;
+    case -4: return EAGAIN;    // the test stage before this one has not passed
+    default: return EIO;
+    }
+}
+static int unixnu_sleep_ack_control(int set, int value) {
+    if (!set) return 0;
+    return value == 1 ? fuxi_sleep_ack() : -2;
+}
+static int unixnu_sleep_auto SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &fuxi_sleep_auto_control ? unixnu_sleep_int(oidp, req, fuxi_sleep_auto_control) : ENOTSUP;
+}
+static int unixnu_sleep_after SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &fuxi_sleep_after_control ? unixnu_sleep_int(oidp, req, fuxi_sleep_after_control) : ENOTSUP;
+}
+static int unixnu_sleep_test SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &fuxi_sleep_test_control ? unixnu_sleep_int(oidp, req, fuxi_sleep_test_control) : ENOTSUP;
+}
+static int unixnu_sleep_ack SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &fuxi_sleep_ack ? unixnu_sleep_int(oidp, req, unixnu_sleep_ack_control) : ENOTSUP;
+}
+static int unixnu_sleep_string(struct sysctl_req *req, int (*text)(char *, unsigned)) {
+    char out[1280];
+    out[0] = '\0';
+    if (!req->oldptr) {
+        req->oldidx = sizeof(out);
+        return 0;
+    }
+    const int error = text(out, (unsigned)sizeof(out));
+    return error ? error : SYSCTL_OUT(req, out, strlen(out) + 1);
+}
+static int unixnu_sleep_stat SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    return &fuxi_sleep_text ? unixnu_sleep_string(req, fuxi_sleep_text) : ENOTSUP;
+}
+static const char d_sleep_auto[] BDE_DC = "Automatic system sleep (0 held awake, 1 iOS sleeps by itself)";
+static const char d_sleep_after[] BDE_DC = "Seconds a sleep test lasts (5 to 20)";
+static const char d_sleep_test[] BDE_DC = "Write a sleep test stage 1 to 6; read the last result";
+static const char d_sleep_ack[] BDE_DC = "Write 1 within 180 s of a sleep test or the phone is reset";
+static const char d_sleep_stat[] BDE_DC = "Platform sleep state";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_sleep_auto, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_sleep_auto, "I", d_sleep_auto);
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_sleep_after, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_sleep_after, "I", d_sleep_after);
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_sleep_test, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_sleep_test, "I", d_sleep_test);
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_sleep_ack, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_sleep_ack, "I", d_sleep_ack);
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_sleep_stat, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_sleep_stat, "A", d_sleep_stat);
 
 /* TMP_CAMDBG: temporary live camera MMIO/bisect debug sysctl (removed after bring-up) */
 static int unixnu_fuxi_cam_dbg SYSCTL_HANDLER_ARGS {
