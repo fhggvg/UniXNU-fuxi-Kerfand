@@ -5,6 +5,8 @@
  *         OS2.0.203.0.VMCCNXM has the same values.
  *   [src] MiCode Xiaomi_Kernel_OpenSource, branch fuxi-t-oss.
  *   [thermald] odm/etc/thermal-normal.conf and thermal-per-normal.conf of OS2.0.203.0.VMCCNXM, the thermal daemon's tables.
+ *   [boot] vendor/bin/init.kernel.post_boot-kalama.sh, and [perf] vendor/etc/perf/perfboostsconfig.xml (Target kalama), of the
+ *         same stock version.
  * Pure integer code without kernel dependencies. */
 #ifndef FUXI_CPU_DCVS_H
 #define FUXI_CPU_DCVS_H
@@ -213,5 +215,64 @@ static inline void fuxi_ddr_hot_update(struct fuxi_ddr_hot_state *st, uint32_t s
     st->last_mc = mem_mc;
     st->sample = sample;
     st->seen = 1u;
+}
+
+/* The stock frequency governor "walt" ([src] kernel/sched/walt/cpufreq_walt.c), on per CPU busy shares over the sampling window.
+ *   next = 1.25 x utilisation, utilisation in kHz of the domain (walt_map_util_freq, target load 80);
+ *   a CPU at 90 % or more of the window counts as at least hispeed_freq (waltgov_walt_adjust, hispeed_load);
+ *   while a related thread group is active the utilisation is at least that of rtg_boost_freq;
+ *   the up and down rate limits are 0 ([boot]), so each window's answer is voted at once.
+ * The stock window is 8 ms at 120 Hz and 16 ms at 60 Hz ([perf] Id 0x1094, 2 and 4 ticks of 4 ms). Its governor adds the tasks'
+ * predicted demand; the CPU's own demand by the same rule stands in for it: the larger of the last window and the mean of the last
+ * five ([src] walt.c update_history, WINDOW_STATS_MAX_RECENT_AVG, RAVG_HIST_SIZE 5). */
+enum { FUXI_WALT_HIST = 5, FUXI_WALT_HISPEED_LOAD_PM = 900 };
+/* [boot] scaling_min_freq and hispeed_freq (chip revision 2), cpufreq_walt.c DEFAULT_*_RTG_BOOST_FREQ. */
+static const uint32_t fuxi_walt_min_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 556800, 537600, 748800 };
+static const uint32_t fuxi_walt_hispeed_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1267200, 1555200, 1728000 };
+static const uint32_t fuxi_walt_rtg_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1000000, 768000, 0 };
+/* [perf] Id 0x1094 Type 120: the silver minimum while the display runs at 120 Hz. */
+enum { FUXI_WALT_SILVER_120HZ_KHZ = 600000 };
+/* Touch. [boot] input_boost_freq, silver only, for input_boost_ms after the event; [perf] Id 0x1080 Type 1 Fps 120, the scroll hint:
+ * minimum frequencies and the L3 minimum. There is no scroll hint here, so a touch counts as one. */
+enum { FUXI_TOUCH_BOOST_MS = 100, FUXI_TOUCH_L3_KHZ = 864000 };
+static const uint32_t fuxi_touch_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1228800, 1000000, 1000000 };
+/* [boot] powerkey_input_boost_freq and _ms. */
+enum { FUXI_WAKE_BOOST_MS = 400 };
+static const uint32_t fuxi_wake_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1785600, 2592000, 2476800 };
+
+/* vendor/etc/perf/thermalbreakboostconfig.xml ScrollBoost, scene 0, balanced and performance mode: while scrolling the limits by case
+ * temperature are at least these. An entry is used below the next one's temperature, the first one also below its own. */
+struct fuxi_scroll_step { int32_t skin_mc; uint32_t khz[FUXI_CPU_DOMAINS]; };
+static const struct fuxi_scroll_step fuxi_scroll_steps[] FUXI_DCVS_RO_CONST = {
+    { 35000, { 1785600, 2457600, 2726400 } }, { 37000, { 1785600, 2323200, 2342400 } }, { 39000, { 1785600, 2188800, 2092800 } },
+    { 41000, { 1785600, 2054400, 1843200 } }, { 43000, { 1785600, 1920000, 1593600 } }, { 45000, { 1459200, 1056000, 998400 } },
+};
+static inline void fuxi_scroll_raise(int32_t skin_mc, uint32_t khz[FUXI_CPU_DOMAINS])
+{
+    unsigned i = 0;
+    while (i + 1u < sizeof(fuxi_scroll_steps) / sizeof(fuxi_scroll_steps[0]) && skin_mc >= fuxi_scroll_steps[i + 1u].skin_mc) ++i;
+    for (unsigned d = 0; d < FUXI_CPU_DOMAINS; ++d)
+        if (khz[d] && khz[d] < fuxi_scroll_steps[i].khz[d]) khz[d] = fuxi_scroll_steps[i].khz[d];
+}
+
+struct fuxi_walt_cpu { uint32_t util_khz[FUXI_WALT_HIST]; uint8_t at; };
+/* Record one CPU's window: its busy share (per mille) at the frequency its domain ran. Returns the CPU's demand in kHz. */
+static inline uint32_t fuxi_walt_demand(struct fuxi_walt_cpu *c, uint32_t busy_pm, uint32_t ran_khz)
+{
+    const uint32_t recent = (uint32_t)((uint64_t)ran_khz * busy_pm / 1000u);
+    uint64_t sum = 0;
+    c->util_khz[c->at] = recent;
+    c->at = (uint8_t)((c->at + 1u) % FUXI_WALT_HIST);
+    for (unsigned i = 0; i < FUXI_WALT_HIST; ++i) sum += c->util_khz[i];
+    const uint32_t mean = (uint32_t)(sum / FUXI_WALT_HIST);
+    return mean > recent ? mean : recent;
+}
+/* The frequency one CPU asks of its domain. */
+static inline uint32_t fuxi_walt_next_khz(unsigned domain, uint32_t demand_khz, uint32_t busy_pm, int rtg_active)
+{
+    uint32_t khz = demand_khz + demand_khz / 4u;
+    if (busy_pm >= FUXI_WALT_HISPEED_LOAD_PM && khz < fuxi_walt_hispeed_khz[domain]) khz = fuxi_walt_hispeed_khz[domain];
+    if (rtg_active && khz < fuxi_walt_rtg_khz[domain]) khz = fuxi_walt_rtg_khz[domain];
+    return khz;
 }
 #endif
