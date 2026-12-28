@@ -424,13 +424,14 @@ def main():
                         extra=['-I', flash_dir], is_cpp=False)
     compile_from_record(cxx_rec, pkg / 'FuxiSleep.cpp', OUT / 'FuxiSleep.o',
                         extra=['-I', pkg, '-I', fts_dir, '-I', ROOT / 'drivers/ArmCpu'], is_cpp=True)
+    compile_from_record(cxx_rec, pkg / 'FuxiSleepStats.cpp', OUT / 'FuxiSleepStats.o', extra=['-I', pkg], is_cpp=True)
     compile_from_record(cxx_rec, pkg / 'ShengPowerPolicy.cpp', OUT / 'ShengPowerPolicy.o',
                         extra=['-I', pkg], is_cpp=True)
     compile_from_record(c_rec, pkg / 'ShengScm.c', OUT / 'ShengScm.o', extra=['-I', pkg], is_cpp=False)
     core_objects += [
         OUT / 'HidInputProbe.o', OUT / 'FuxiTouchProbe.o', OUT / 'FuxiButtonProbe.o',
         OUT / 'FuxiHapticsProbe.o', OUT / 'FuxiFlashProbe.o', OUT / 'QcomPmicFlashService.late.o',
-        OUT / 'QcomPmicFlashSysctl.o', OUT / 'FuxiSleep.o',
+        OUT / 'QcomPmicFlashSysctl.o', OUT / 'FuxiSleep.o', OUT / 'FuxiSleepStats.o',
         OUT / 'ShengPowerPolicy.o', OUT / 'ShengScm.o',
     ]
     for src in (fts_dir / 'FtsProtocol.c', fts_dir / 'FtsTouchCore.c', geni_spi_dir / 'GeniSpi.c', pkg / 'QcomRpmh.c'):
