@@ -25,6 +25,7 @@ extern int fuxi_sleep_test_control(int set, int value) __attribute__((weak_impor
 extern int fuxi_sleep_ack(void) __attribute__((weak_import));
 extern int fuxi_sleep_text(char *text, unsigned capacity) __attribute__((weak_import));
 extern int fuxi_soc_sleep_text(char *text, unsigned capacity) __attribute__((weak_import));
+extern volatile uint32_t sheng_wifi_sleep_off_enabled __attribute__((weak_import));
 /* TMP_CAMDBG */
 extern int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap) __attribute__((weak_import));
 
@@ -271,6 +272,18 @@ static int unixnu_soc_sleep SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
     return &fuxi_soc_sleep_text ? unixnu_sleep_string(req, fuxi_soc_sleep_text) : ENOTSUP;
 }
+static int unixnu_wifi_sleep_control(int set, int value) {
+    if (!set) return (int)__atomic_load_n(&sheng_wifi_sleep_off_enabled, __ATOMIC_ACQUIRE);
+    if (value < 0 || value > 2) return -2;
+    __atomic_store_n(&sheng_wifi_sleep_off_enabled, (uint32_t)value, __ATOMIC_RELEASE);
+    return 0;
+}
+static int unixnu_wifi_sleep_off SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &sheng_wifi_sleep_off_enabled ? unixnu_sleep_int(oidp, req, unixnu_wifi_sleep_control) : ENOTSUP;
+}
+static const char d_wifi_sleep_off[] BDE_DC = "Wi-Fi across system sleep (0 stay associated, 1 radio off, 2 also MHI M3)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_wifi_sleep_off, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_wifi_sleep_off, "I", d_wifi_sleep_off);
 static const char d_sleep_auto[] BDE_DC = "Automatic system sleep (0 held awake, 1 iOS sleeps by itself)";
 static const char d_sleep_after[] BDE_DC = "Seconds a sleep test lasts (5 to 20)";
 static const char d_sleep_test[] BDE_DC = "Write a sleep test stage 1 to 6; read the last result";
