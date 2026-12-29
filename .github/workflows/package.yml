@@ -180,7 +180,7 @@ jobs:
               break
             fi
           done
-          [ -f "$CACHE_ROOT/firmware/fuxi/a740_zap.mbn" ] && [ -f "$CACHE_ROOT/firmware/fuxi/CAMERA_ICP.mbn" ] && echo "has_firmware=true" >> "$GITHUB_OUTPUT" || echo "has_firmware=false" >> "$GITHUB_OUTPUT"
+          [ -f "$CACHE_ROOT/firmware/fuxi/a740_zap.mbn" ] && [ -f "$CACHE_ROOT/firmware/fuxi/CAMERA_ICP.mbn" ] && [ -f "$CACHE_ROOT/firmware/fuxi/cs35l41/cs35l41-dsp1-spk-prot.wmfw" ] && echo "has_firmware=true" >> "$GITHUB_OUTPUT" || echo "has_firmware=false" >> "$GITHUB_OUTPUT"
           [ -f "$CACHE_ROOT/out/${WORK_DIR#UniXNU/out/}/runtime/data.dbr" ] && echo "has_data_seed=true" >> "$GITHUB_OUTPUT" || echo "has_data_seed=false" >> "$GITHUB_OUTPUT"
 
       - name: tools
@@ -486,7 +486,7 @@ jobs:
           WORK_DIR: ${{ steps.refs.outputs.work_dir }}
         run: |
           {
-            [ -f "device/.cache/firmware/fuxi/a740_zap.mbn" ] && [ -f "device/.cache/firmware/fuxi/CAMERA_ICP.mbn" ] && echo "firmware=true" || echo "firmware=false"
+            [ -f "device/.cache/firmware/fuxi/a740_zap.mbn" ] && [ -f "device/.cache/firmware/fuxi/CAMERA_ICP.mbn" ] && [ -f "device/.cache/firmware/fuxi/cs35l41/cs35l41-dsp1-spk-prot.wmfw" ] && echo "firmware=true" || echo "firmware=false"
             [ -f "UniXNU/.cache/apple-auth-deps/libmbedcrypto.a" ] && [ -f "UniXNU/.cache/apple-auth-deps/unicorn-ios/libunicorn_all.a" ] && [ -f "UniXNU/.cache/apple-auth-deps/fp-engines/libstoreapi.so" ] && echo "apple_auth=true" || echo "apple_auth=false"
             [ -f "$WORK_DIR/tree/build/mesa-tu-ios27/build.ninja" ] && [ -f "$WORK_DIR/tree/build/mesa-tu-ios27.cross" ] && echo "runtime_deps=true" || echo "runtime_deps=false"
             [ -f "$WORK_DIR/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json" ] && echo "xnu=true" || echo "xnu=false"

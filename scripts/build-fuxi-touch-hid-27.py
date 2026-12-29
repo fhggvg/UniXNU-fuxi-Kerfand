@@ -488,6 +488,11 @@ def main():
                         extra=['-I', cs35_dir / 'include'], is_cpp=False)
     compile_from_record(c_rec, cs35_dir / 'src/QcomFuxiAudioRt.c', ioa2_out / 'QcomFuxiAudioRt.o',
                         extra=['-I', cs35_dir / 'include'], is_cpp=False)
+    compile_from_record(c_rec, cs35_dir / 'src/QcomCs35l41Dsp.c', ioa2_out / 'QcomCs35l41Dsp.o',
+                        extra=['-I', cs35_dir / 'include'], is_cpp=False)
+    for stem in ('AudioFirmware', 'Ext4File'):
+        compile_from_record(c_rec, pkg / f'{stem}.c', ioa2_out / f'{stem}.o',
+                            extra=['-I', pkg, '-I', cs35_dir / 'include'], is_cpp=False)
     audio_inc = [
         '-I', pkg, '-I', ioa2_dir / 'include', '-I', cs35_dir / 'include',
         '-I', haptics_dir, '-I', sdx70_dir / 'include', '-Wno-error', '-w',
@@ -498,6 +503,9 @@ def main():
         ioa2_out / 'NativeIOA2Audio.late.o',
         ioa2_out / 'IOAudio2Bindings.o',
         ioa2_out / 'QcomCs35l41.o',
+        ioa2_out / 'QcomCs35l41Dsp.o',
+        ioa2_out / 'AudioFirmware.o',
+        ioa2_out / 'Ext4File.o',
         ioa2_out / 'QcomFuxiAudioRt.o',
         OUT / 'AudioProbe.o',
     ]
