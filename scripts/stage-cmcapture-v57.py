@@ -114,6 +114,18 @@ ANE_FORMAT_BOOL_KEYS: frozenset[str] = frozenset({
     'ConfigureForSoftISPSupport',
     'SushiRawSupported',
     'TemporalNoiseReductionRawEnabled',
+    # Audio Mix separates speech with a neural network; its BNNS graph does not load here and
+    # AudioRemixSessionManager then crashes cameracaptured when a video session starts.
+    'cinematicAudioCaptureSupported',
+    'VideoGreenGhostMitigationSupported',
+    'VideoGreenGhostMitigationUsesLightSourceMaskAndKeypointDescriptorData',
+})
+
+# Integer feature versions whose input comes from Apple hardware. Green ghost mitigation reads the keypoint
+# descriptors the Apple ISP writes into its own buffer pool (CISP_POOL_DESGENFL2FEATURES).
+ZERO_VERSION_KEYS: frozenset[str] = frozenset({
+    'GreenGhostMitigationVersion',
+    'ConfigureForGreenGhostMitigationVersion',
 })
 
 # CommonSettings keys in AVCaptureSession.plist that require ANE H18.E5, AppleM2ScalerCSC SoftISP, or Pearl IR.
@@ -163,7 +175,10 @@ def _transform_device_tree(obj, stats: dict[str, int]) -> None:
                 dcommon['DepthSupported'] = False
                 stats['disabled_depth_common'] = stats.get('disabled_depth_common', 0) + 1
         for k, v in list(obj.items()):
-            if k in ANE_FORMAT_BOOL_KEYS and v is True:
+            if k in ZERO_VERSION_KEYS and isinstance(v, int) and not isinstance(v, bool) and v != 0:
+                obj[k] = 0
+                stats['zeroed_versions'] = stats.get('zeroed_versions', 0) + 1
+            elif k in ANE_FORMAT_BOOL_KEYS and v is True:
                 obj[k] = False
                 stats['disabled_bools'] = stats.get('disabled_bools', 0) + 1
             else:
