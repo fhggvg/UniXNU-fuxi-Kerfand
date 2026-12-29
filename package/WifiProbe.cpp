@@ -40,6 +40,7 @@
 #include <stdint.h>
 
 extern "C" void native_wifi_logf(int level, const char *fmt, ...);
+extern "C" bool sm8550_gcc_update32(volatile uint32_t *, uint32_t clear, uint32_t set) __attribute__((weak_import));
 
 // [0] stage (1 mapped, 2 clocks read, 3 controller read; negative: the step that failed), [1] vote 0x52008, [2] vote 0x52000,
 // [3] GDSC, [4] halt bits (bit i set: branch i of kBranches is off), [5] GPIO 80 | 82 << 8 | 94 << 16 (bit 0 input level, bit 1 output),
@@ -1614,8 +1615,13 @@ void bringUp(Window &gcc, Window &tlmm) {
     waitClear(&g[kAuxRcg / 4], 1u, 100);
     waitClear(&g[kRchngRcg / 4], 1u, 100);
     g[kPipeMux / 4] = (g[kPipeMux / 4] & ~3u) | 2u;
-    g[kVote8 / 4] |= kVote8Bits;
-    g[kVote0 / 4] |= kVote0Bits;
+    // 0x52008 also holds the votes of the touch controller's serial engine
+    auto vote = [g](uint32_t reg, uint32_t bits) {
+        if (&sm8550_gcc_update32) return sm8550_gcc_update32(&g[reg / 4], 0, bits);
+        g[reg / 4] |= bits;
+        return true;
+    };
+    if (!vote(kVote8, kVote8Bits) || !vote(kVote0, kVote0Bits)) {native_wifi_stats[0] = -12; return;}
     Window clkref = {};
     if (!mapWindow(clkref, kTcsrClkref, 0x1000)) {native_wifi_stats[0] = -12; return;}
     clkref.va[0x100 / 4] |= 1u;
