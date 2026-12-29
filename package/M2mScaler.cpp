@@ -368,7 +368,7 @@ bool FuxiM2mScaler::publish()
     caps->release();
     setName("AppleM2ScalerCSCDriver");
     /* The original sandbox profiles admit the original user client class; this stands in for that verdict (patches/xnu: native_sandbox_grant). */
-    setProperty("NativeSandboxGrantProcess", gMode == 2 ? "*" : "cameracaptured");
+    setProperty("NativeSandboxGrantProcess", gMode == 2 ? "*" : "cameracaptured,deferredmediad");
     if (!attach(IOService::getPlatform())) return false;
     thread_t thread = nullptr;
     if (kernel_thread_start(threadMain, this, &thread) != KERN_SUCCESS) {detach(IOService::getPlatform()); return false;}
@@ -409,7 +409,7 @@ IOReturn FuxiM2mScaler::newUserClient(task_t task, void *security, UInt32 type, 
     char name[20] = {};
     proc_selfname(name, sizeof name);
     if (type) return kIOReturnUnsupported;
-    if (gMode != 2 && strncmp(name, "cameracaptured", sizeof name)) return kIOReturnNotPermitted;
+    if (gMode != 2 && strncmp(name, "cameracaptured", sizeof name) && strncmp(name, "deferredmediad", sizeof name)) return kIOReturnNotPermitted;
     if (refusesVideoToolbox()) {
         IOLog("[m2m] %s: VideoToolbox registration refused (m2m-vt=0)\n", name);
         return kIOReturnNotPermitted;
