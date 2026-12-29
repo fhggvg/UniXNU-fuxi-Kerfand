@@ -185,7 +185,7 @@ static int cmdHelp(int argc, char **argv) {
         "  screenshot [path|-]         Capture LCD via CARenderServerRenderDisplay (PPM P6)\n"
         "  cpusample <pid> [s] [hz]    Sample running threads (CPU use and stacks)\n"
         "  vmread <pid> <addr> [n]     Dump n bytes of a process (hex address, 8-byte words)\n"
-        "  vmread <pid> find <value>   Heap addresses of an aligned 8-byte hex value\n"
+        "  vmread <pid> find <value>   Heap and surface addresses of an 8-byte hex value\n"
         "  reboot-fastboot             Mark SDAM48=0x02 and reset into fastboot\n"
         "  sleep <seconds>             Sleep for N seconds\n"
         "  ioreg [-t] [-p] [filter]    Walk IOService (-t IODeviceTree, -p props)\n"
@@ -2142,7 +2142,7 @@ static int cmdCpusample(int argc, char **argv) {
 extern kern_return_t mach_vm_region_recurse(vm_map_t, uint64_t *, uint64_t *, natural_t *, vm_region_recurse_info_t,
                                             mach_msg_type_number_t *);
 
-// The search covers malloc regions only: device memory mapped into the process must not be read.
+// The search covers the heap and surface memory: device memory mapped into the process must not be read.
 static int vmFind(task_t task, uint64_t value) {
     enum { kChunk = 1 << 20, kMaxHits = 64 };
     uint8_t *buf = malloc(kChunk);
@@ -2160,7 +2160,8 @@ static int vmFind(task_t task, uint64_t value) {
             continue;
         }
         const unsigned tag = info.user_tag;
-        if (tag < VM_MEMORY_MALLOC || tag > VM_MEMORY_MALLOC_PROB_GUARD || !(info.protection & VM_PROT_WRITE)) continue;
+        const bool heap = tag >= VM_MEMORY_MALLOC && tag <= VM_MEMORY_MALLOC_PROB_GUARD && (info.protection & VM_PROT_WRITE);
+        if (!heap && tag != VM_MEMORY_IOSURFACE) continue;
         for (uint64_t off = 0; off < size && hits < kMaxHits; off += kChunk) {
             const uint64_t n = size - off < kChunk ? size - off : kChunk;
             if (mach_vm_read_overwrite(task, addr + off, n, (uint64_t)buf, &got) != KERN_SUCCESS) continue;
