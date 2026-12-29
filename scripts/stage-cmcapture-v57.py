@@ -319,6 +319,9 @@ def tele_devices(sources: dict[str, Path]) -> list[dict]:
         for name in [n for n in streams if 'ProResRaw' in n or n in ('Video-120', 'Video-FES-120')]:
             del streams[name]
 
+    for dev in out:
+        dev['MultiStream']['AVCaptureDeviceFormats']['Common'].pop('PreviewStabilizationSupported', None)
+
     # One 12 MP readout: gain limits, exposure limits and photo sizes of the D83.
     limits = three['Back Telephoto Camera']['MultiStream']['AVCaptureDeviceFormats']
     formats = tele['MultiStream']['AVCaptureDeviceFormats']
@@ -343,6 +346,9 @@ def tele_devices(sources: dict[str, Path]) -> list[dict]:
         # devices of V57 do not use it.
         for key in ('parallaxMitigationBasedOnZoomFactorEnabled', 'minDistanceForBravoParallaxShift'):
             dev['synchronizedStreamsSwitchOverParameters'].pop(key, None)
+        # As on the dual wide camera of V57: the sensors have no common exposure center, and the preview is shown
+        # without electronic stabilization.
+        dev['midFrameSynchronizationNotSupported'] = True
         dev['synchronizedStreamsBaseZoomFactorOverrides'] = fuxi_zoom_factors(
             list(dev['synchronizedStreamsClientBaseZoomFactorsByPortType']))
     return out
