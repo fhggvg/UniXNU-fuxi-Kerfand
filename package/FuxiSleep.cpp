@@ -84,6 +84,7 @@ void boot_reset_watchdog_sleep_resume(void) __attribute__((weak_import));
 int boot_reset_watchdog(uint32_t deadline, char *text, unsigned cap) __attribute__((weak_import));
 int boot_reset_watchdog_disarm(void) __attribute__((weak_import));
 int boot_reset_wdt_active(void) __attribute__((weak_import));
+int fuxi_icc_flush_sleep_sets(void) __attribute__((weak_import));            // FuxiIcc.cpp
 void boot_reset_psci_emergency(void) __attribute__((weak_import));
 
 // [0] state (0 unused, 1 probing, 2 registered, negative error), [1] prepares, [2] restores,
@@ -146,6 +147,7 @@ volatile uint32_t *gRsc;                       // the RSC of the application pro
 QcomRscLayout gRscLayout;
 constexpr uint32_t kTcsOffset = 0xd00;
 bool gSharedState, gRscBusy;
+bool gSleepVotes;                              // platform-sleep-votes=1: the bandwidth clients' sleep and wake sets go into the TCSs
 
 // While iOS may not sleep by itself, every sleep is a test's and ends within its seconds, with the watchdog left armed; that covers a
 // sleep that begins after its test gave up waiting for it.
@@ -190,6 +192,8 @@ void fuxiSleepPrepare(void) {
         static const uint8_t kActive[] = {0, 1, 2, 7};
         for (uint8_t t : kActive)
             gRscBusy = gRscBusy || !(gRsc[(kTcsOffset + gRscLayout.tcs_stride * t + gRscLayout.status) / 4] & 1u);
+        // _rpmh_flush: the framework clears the four TCSs and writes the sets its clients asked for, or refuses.
+        if (gSleepVotes && !gRscBusy) gRscBusy = fuxi_icc_flush_sleep_sets() != 0;
     }
     native_sleep_board_stats[1] = native_sleep_board_stats[1] + 1;
     sheng_sleep_stats[1] = sheng_sleep_stats[1] + 1;
@@ -460,8 +464,8 @@ int testHooks(uint32_t after) {
 
 // What Linux has in place before it enters a state that takes the shared levels down:
 // - the RSC runs its sleep TCSs on the way in and its wake TCSs on the way out. Linux clears them and writes its own votes on the last
-//   core before it powers the cluster down (rpmh-rsc.c rpmh_rsc_pd_cb, tcs_invalidate). This system holds no sleep votes, so the
-//   four are cleared; kern.unixnu_soc_sleep shows what they held.
+//   core before it powers the cluster down (rpmh-rsc.c rpmh_rsc_pd_cb, tcs_invalidate). With platform-sleep-votes=1 fuxiSleepPrepare
+//   does that; otherwise the four are cleared here. kern.unixnu_soc_sleep shows what they hold.
 // - the always-on interrupt controller forwards the wake pin as a level (qcom-pdc.c spi_configure_type; kalama.dtsi pdc reg 1
 //   0x174000f0, one bit per SPI).
 bool prepareSharedState() {
@@ -478,7 +482,7 @@ bool prepareSharedState() {
         gRscLayout = qcom_rsc_layout(gRsc[0]);
     }
     bool ok = true;
-    for (uint32_t t = kFirstSleepTcs; t < kFirstSleepTcs + kSleepWakeTcs; ++t) {
+    for (uint32_t t = kFirstSleepTcs; !gSleepVotes && t < kFirstSleepTcs + kSleepWakeTcs; ++t) {
         volatile uint32_t *enable = gRsc + (kTcsOffset + gRscLayout.tcs_stride * t + gRscLayout.cmd_enable) / 4;
         *enable = 0;
         __asm__ volatile("dsb sy" ::: "memory");
@@ -688,6 +692,7 @@ extern "C" void fuxi_sleep_probe(void) {
     if (!PE_parse_boot_argn("platform-sleep", &enabled, sizeof enabled) || enabled != 1 || sheng_sleep_stats[0])
         return;
     uint32_t value = 0;
+    if (PE_parse_boot_argn("platform-sleep-votes", &value, sizeof value)) gSleepVotes = value == 1 && &fuxi_icc_flush_sleep_sets;
     if (PE_parse_boot_argn("platform-sleep-auto", &value, sizeof value)) gAuto = value == 1 ? 1u : 0u;
     __atomic_store_n(&arm64_platform_sleep_allowed, gAuto, __ATOMIC_RELEASE);
     value = 0;
