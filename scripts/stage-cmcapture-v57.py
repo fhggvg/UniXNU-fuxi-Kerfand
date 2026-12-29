@@ -339,6 +339,26 @@ def calibrated_zoom_factors(directory: Path) -> dict[str, float]:
     return factors
 
 
+def lens_magnification(ports: list[str], calibration: Path | None) -> dict[str, float]:
+    """synchronizedStreamsBaseZoomFactorOverrides of a device with these lenses: from the calibration of the phone, or
+    from the data of the sensor modules without one."""
+    if calibration is None:
+        return fuxi_zoom_factors(ports)
+    measured = calibrated_zoom_factors(calibration)
+    base = min(measured[p] for p in ports)
+    return {p: round(measured[p] / base, 4) for p in ports}
+
+
+def set_dual_wide_magnification(data: dict, calibration: Path | None = None) -> dict:
+    """The dual wide camera with the lenses of the Xiaomi 13. CMCapture crosses from one lens to the other at this
+    magnification; both images have the same size there only with the value of the mounted lenses."""
+    out = copy.deepcopy(data)
+    dev = next(d for d in out['AVCaptureDevices'] if d['uniqueName'] == 'Back Dual Wide Camera')
+    dev['synchronizedStreamsBaseZoomFactorOverrides'] = lens_magnification(
+        list(dev['synchronizedStreamsBaseZoomFactorOverrides']), calibration)
+    return out
+
+
 def tele_devices(sources: dict[str, Path], calibration: Path | None = None) -> list[dict]:
     """The V53 devices with a telephoto, with the 3x parameters of the D83 and the lens data of the Xiaomi 13."""
     pro, three = ({d['uniqueName']: d for d in plistlib.loads((sources[k] / 'AVCaptureSession.plist').read_bytes())
@@ -384,13 +404,8 @@ def tele_devices(sources: dict[str, Path], calibration: Path | None = None) -> l
         # As on the dual wide camera of V57: the sensors have no common exposure center, and the preview is shown
         # without electronic stabilization.
         dev['midFrameSynchronizationNotSupported'] = True
-        ports = list(dev['synchronizedStreamsClientBaseZoomFactorsByPortType'])
-        factors = fuxi_zoom_factors(ports)
-        if calibration is not None:
-            measured = calibrated_zoom_factors(calibration)
-            base = min(measured[p] for p in ports)
-            factors = {p: round(measured[p] / base, 4) for p in ports}
-        dev['synchronizedStreamsBaseZoomFactorOverrides'] = factors
+        dev['synchronizedStreamsBaseZoomFactorOverrides'] = lens_magnification(
+            list(dev['synchronizedStreamsClientBaseZoomFactorsByPortType']), calibration)
     return out
 
 
@@ -510,7 +525,7 @@ def stage_v57_overlay(os_root: Path, output_dir: Path, use_plutil: bool = True,
 
     # 2. AVCaptureSession.plist
     avc_src = src_v57 / 'AVCaptureSession.plist'
-    avc_in = plistlib.loads(avc_src.read_bytes())
+    avc_in = set_dual_wide_magnification(plistlib.loads(avc_src.read_bytes()), calibration)
     if tele_sources is not None:
         avc_in = add_tele_session(avc_in, tele_sources, calibration)
     avc_data, avc_stats = transform_avcapture_session(avc_in)
@@ -639,7 +654,12 @@ def run_self_test() -> None:
                             'Common': {'DepthSupported': True},
                         },
                     },
-                }
+                },
+                {
+                    'uniqueName': 'Back Dual Wide Camera',
+                    'synchronizedStreamsBaseZoomFactorOverrides': {'PortTypeBack': 1.9087,
+                                                                   'PortTypeBackSuperWide': 1.0},
+                },
             ],
         }
         cs_fixture = {
@@ -746,7 +766,8 @@ def main() -> None:
     if not args.os_root or not args.output:
         parser.error('--os-root and --output are required unless --self-test is set')
 
-    report = stage_v57_overlay(args.os_root, args.output, use_plutil=not args.no_plutil)
+    report = stage_v57_overlay(args.os_root, args.output, use_plutil=not args.no_plutil,
+                               calibration=args.camera_calibration)
     print(f"PASS: staged {len(report['files'])} V57 CMCapture capability plists -> {args.output / 'V57'}")
     if args.tele_output:
         sources = fetch_tele_sources(args.tele_cache or args.tele_output / 'sources')
