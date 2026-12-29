@@ -560,6 +560,7 @@ def _runtime_fingerprint(request: dict, device: Path, tree: Path, pagesize: int,
         device / 'scripts/stage-video-firmware.py',
         device / 'scripts/stage-camera-firmware.py',
         device / 'scripts/stage-cmcapture-v57.py',
+        device / 'scripts/ipsw_remote.py',
         device / 'package/fuxi-logdump.m',
         device / 'package/fuxi-sh.m',
         device / 'drivers/AppleAuthStore',
@@ -874,10 +875,13 @@ def _build_with_mount(request, out, work, summary, pagesize, device, seed, data_
             if True:
                 run(sys.executable, device / 'scripts/stage-cmcapture-v57.py',
                     '--os-root', mount,
-                    '--output', cmcam)
+                    '--output', cmcam,
+                    '--tele-output', work / 'cmcapture-tele',
+                    '--tele-cache', device / '.cache/cmcapture-tele')
             cmcam_report = json.loads((cmcam / 'report.json').read_text())
             candidate = work / 'cmcapture-v57-addon.bin'
-            script('addon-add-dir.py', addon, candidate, 'cmcapture-v57', cmcam / 'V57')
+            script('addon-add-dir.py', addon, candidate, 'cmcapture-v57', cmcam / 'V57',
+                   'cmcapture-tele', work / 'cmcapture-tele/V57')
             addon = out / 'gpuaddon.bin'
             candidate.replace(addon)
             (out / 'cmcapture-v57.json').write_bytes((cmcam / 'report.json').read_bytes())
