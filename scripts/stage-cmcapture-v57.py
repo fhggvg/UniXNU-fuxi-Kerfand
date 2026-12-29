@@ -25,7 +25,6 @@ AVFCapture / CameraUI disassembly and /System/Library/ImagingNetworks/):
   - Pearl / TrueDepth IR projector (physically absent on Xiaomi 13 SM8550).
 
 Non-ANE GPU/ISP/VPU capabilities are explicitly preserved:
-  - BWNRFProcessorController (stillImageNoiseReductionAndFusionScheme=5, NRFParameters v4)
   - MattingParameters.Version=2 (asserted >= 2 by FigCapturePhotonicEngineSinkPipeline)
   - Wide / UltraWide / DualWide / Front cameras, Photo, Video (720p/1080p/4K), Slo-Mo,
     Pano, Live Photo, Flash, HEVC, SmartHDR, AutoFocus, FaceTracking, WideColor, OIS, EIS.
@@ -150,6 +149,12 @@ FRONT_DEVICE_INFO_FILES: tuple[str, ...] = (
 def _transform_device_tree(obj, stats: dict[str, int]) -> None:
     """Recursively disable ANE/depth-only capability flags in AVCaptureDevice / DeviceInfoBase dicts."""
     if isinstance(obj, dict):
+        # NRF v4 (scheme 5, back camera only) needs the M2M scaler for its pyramid: _m2mController is nil here
+        # (PyramidStageV4.m:868) and still processing fails as a whole. Without the key a device takes the
+        # path of the other cameras, which encodes the processed still of the ISP.
+        if 'stillImageNoiseReductionAndFusionScheme' in obj:
+            del obj['stillImageNoiseReductionAndFusionScheme']
+            stats['removed_nrf_scheme'] = stats.get('removed_nrf_scheme', 0) + 1
         if 'FSDNetCompanionFormat' in obj:
             del obj['FSDNetCompanionFormat']
             stats['removed_fsdnet_companion'] = stats.get('removed_fsdnet_companion', 0) + 1
