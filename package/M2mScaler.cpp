@@ -15,8 +15,13 @@
  * goes through the driver's one submission path with the processes', under its lock, with its fences, preemption and recovery. The
  * connection exists from the first transform to the close of the last client, and one thread owns it.
  *
- * Boot arguments: m2m=0 (default) publishes nothing; m2m=1 publishes the service to cameracaptured; m2m=2 to every process. m2m-vt=1 also
- * lets VideoToolbox register the scaler for its pixel transfers (see refusesVideoToolbox). */
+ * CoreAnimation: backboardd rotates and scales video layers here before it hands them to the display (IOSurfaceAcceleratorTransformSurface in
+ * CA::WindowServer::IOSurface::copy_iosurface). It aborts when the service exists and does not open, and composites the layer with Metal
+ * when a transform answers an error, so every open succeeds and every transform the display could not show as asked is refused
+ * (displayTakes). On a display without packed YCbCr it asks for 4:2:2 from 4:2:0, which the DPU backend does not scan out.
+ *
+ * Boot arguments: m2m=0 (default) publishes nothing; m2m=1 publishes the service to cameracaptured, deferredmediad and backboardd; m2m=2 to
+ * every process. m2m-vt=1 also lets VideoToolbox register the scaler for its pixel transfers (see refusesVideoToolbox). */
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -52,6 +57,7 @@ uint64_t fuxi_surface_plane_offset(OSObject *surface, uint32_t plane);
 uint64_t fuxi_surface_plane_stride(OSObject *surface, uint32_t plane);
 uint64_t fuxi_surface_plane_width(OSObject *surface, uint32_t plane);
 uint64_t fuxi_surface_plane_height(OSObject *surface, uint32_t plane);
+void fuxi_surface_attachments(OSObject *surface, void *out, size_t *bytes);   /* IOSurface::getBulkAttachments */
 /* drivers/Adreno740: a kernel service's GPU connection, memory for it, and the writers of a surface on either ring */
 IOReturn native_adreno_open_service_client(IOUserClient **handler) __attribute__((weak_import));
 IOReturn native_adreno_service_import(IOUserClient *client, IOMemoryDescriptor *descriptor, uint64_t *handle) __attribute__((weak_import));
@@ -105,6 +111,29 @@ struct Filter {uint32_t v, h, used; uint32_t c[M2mFilterWords];};
 struct Request {const Transform *t; const M2mFormat *format, *from; OSObject *src, *dst; const uint32_t *filter; IOReturn status; uint32_t us; bool done;};
 
 uint32_t distance(uint32_t a, uint32_t b) {return a > b ? a - b : b - a;}
+
+/* The processes m2m=1 serves. */
+constexpr const char *kProcesses = "cameracaptured,deferredmediad,backboardd";
+bool served(const char *name) {return !strcmp(name, "cameracaptured") || !strcmp(name, "deferredmediad") || !strcmp(name, "backboardd");}
+
+/* H.273 matrix, primaries and transfer function of a surface (IOSurfaceColorAndSpatialKeysStruct + 0x3a). */
+struct Colour {uint8_t code[3];};
+Colour colourOf(OSObject *surface)
+{
+    uint8_t all[0x84] = {};
+    size_t bytes = sizeof all;
+    fuxi_surface_attachments(surface, all, &bytes);
+    return {{all[0x3a], all[0x3b], all[0x3c]}};
+}
+/* A transform for the display keeps the samples' meaning and ends in a layout the DPU backend scans out (NativeDpuBackend.h: 420v, 420f, x420, xf20
+ * and BGRA). */
+bool displayTakes(const M2mFormat &to, OSObject *src, OSObject *dst)
+{
+    if (to.packed || (to.planes == 2 ? to.subX != 2 || to.subY != 2 : to.cls[0] != M2mClassRGBA8)) return false;
+    if (!src) return true;
+    const Colour a = colourOf(src), b = colourOf(dst);
+    return !memcmp(&a, &b, sizeof a);
+}
 
 /* The service's one GPU connection. Used only by the service's thread. */
 class Gpu {
@@ -242,7 +271,7 @@ class FuxiM2mScaler : public IOService {
     bool idle_ = false;           /* the last client closed */
     thread_t reader_ = nullptr, opener_ = nullptr;   /* who last read the capabilities with no open just before, and who last opened */
     uint64_t readAt_ = 0, openAt_ = 0;
-    uint32_t transforms_ = 0, failures_ = 0, lastUs_ = 0, maxUs_ = 0, logged_ = 0;
+    uint32_t transforms_ = 0, failures_ = 0, declined_ = 0, lastUs_ = 0, maxUs_ = 0, logged_ = 0;
     OSObject *root_ = nullptr;
     Gpu gpu_;
 
@@ -253,7 +282,7 @@ class FuxiM2mScaler : public IOService {
     OSObject *surfaceRoot();
     void noteRead() const;
     bool refusesVideoToolbox();
-    void count(IOReturn status, uint32_t us, const Transform &t, uint32_t format);
+    void count(IOReturn status, uint32_t us, const Transform &t, uint32_t from, uint32_t format, bool display);
     void clientClosed();
     OSDictionary *capabilities();
 public:
@@ -284,7 +313,7 @@ class FuxiM2mClient : public IOUserClient {
     Filter *filters_ = nullptr;
     uint32_t next_ = 0;
     mach_port_t port_ = MACH_PORT_NULL;
-    bool closed_ = false;
+    bool closed_ = false, display_ = false;   /* display_: backboardd's */
     IOReturn transform(const Transform &t);
     IOReturn setFilter(const FilterArgs &a);
     const uint32_t *findFilter(uint32_t v, uint32_t h);
@@ -298,7 +327,7 @@ public:
     FuxiM2mClient() : IOUserClient(gClientMeta) {gClientMeta->instanceConstructed();}
     static void *operator new(size_t size);
     static void operator delete(void *memory, size_t size);
-    bool setup(FuxiM2mScaler *service, task_t task);
+    bool setup(FuxiM2mScaler *service, task_t task, bool display);
     IOReturn clientClose() override;
     void stop(IOService *provider) override;
     void free() override;
@@ -313,15 +342,17 @@ OSDefineOperatorMethods(FuxiM2mClient)
 
 OSObject *FuxiM2mScaler::surfaceRoot()
 {
-    if (root_) return root_;
+    if (OSObject *known = __atomic_load_n(&root_, __ATOMIC_ACQUIRE)) return known;
+    OSObject *found = nullptr, *first = nullptr;
     OSDictionary *matching = OSDictionary::withCapacity(1);
     const OSObject *names[2] = {OSString::withCString("IOCoreSurfaceRoot"), OSString::withCString("IOSurfaceRoot")};
     OSArray *list = names[0] && names[1] ? OSArray::withObjects(names, 2) : nullptr;
-    if (matching && list && matching->setObject(gIONameMatchKey, list)) root_ = IOService::waitForMatchingService(matching, 1000000000ull);
+    if (matching && list && matching->setObject(gIONameMatchKey, list)) found = IOService::waitForMatchingService(matching, 1000000000ull);
     OSSafeReleaseNULL(list);
     OSSafeReleaseNULL(matching);
     for (const OSObject *n : names) if (n) n->release();
-    return root_;
+    if (found && !__atomic_compare_exchange_n(&root_, &first, found, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {found->release(); found = first;}
+    return found;
 }
 OSDictionary *FuxiM2mScaler::capabilities()
 {
@@ -368,7 +399,7 @@ bool FuxiM2mScaler::publish()
     caps->release();
     setName("AppleM2ScalerCSCDriver");
     /* The original sandbox profiles admit the original user client class; this stands in for that verdict (patches/xnu: native_sandbox_grant). */
-    setProperty("NativeSandboxGrantProcess", gMode == 2 ? "*" : "cameracaptured,deferredmediad");
+    setProperty("NativeSandboxGrantProcess", gMode == 2 ? "*" : kProcesses);
     if (!attach(IOService::getPlatform())) return false;
     thread_t thread = nullptr;
     if (kernel_thread_start(threadMain, this, &thread) != KERN_SUCCESS) {detach(IOService::getPlatform()); return false;}
@@ -409,14 +440,16 @@ IOReturn FuxiM2mScaler::newUserClient(task_t task, void *security, UInt32 type, 
     char name[20] = {};
     proc_selfname(name, sizeof name);
     if (type) return kIOReturnUnsupported;
-    if (gMode != 2 && strncmp(name, "cameracaptured", sizeof name) && strncmp(name, "deferredmediad", sizeof name)) return kIOReturnNotPermitted;
-    if (refusesVideoToolbox()) {
+    if (gMode != 2 && !served(name)) return kIOReturnNotPermitted;
+    /* CoreAnimation also reads the capabilities before it opens, and aborts on a refusal. */
+    const bool display = !strcmp(name, "backboardd");
+    if (!display && refusesVideoToolbox()) {
         IOLog("[m2m] %s: VideoToolbox registration refused (m2m-vt=0)\n", name);
         return kIOReturnNotPermitted;
     }
     FuxiM2mClient *client = new FuxiM2mClient;
     if (!client) return kIOReturnNoMemory;
-    if (!client->initWithTask(task, security, type, properties) || !client->setup(this, task) || !client->attach(this)) {client->release(); return kIOReturnNoResources;}
+    if (!client->initWithTask(task, security, type, properties) || !client->setup(this, task, display) || !client->attach(this)) {client->release(); return kIOReturnNoResources;}
     if (!client->start(this)) {client->detach(this); client->release(); return kIOReturnNoResources;}
     IOLockLock(lock_);
     ++clients_; idle_ = false;
@@ -510,31 +543,34 @@ IOReturn FuxiM2mScaler::perform(Request &r)
     if (gpu_.dead) {if (r.src) r.src->retain(); r.dst->retain();}
     return s;
 }
-void FuxiM2mScaler::count(IOReturn status, uint32_t us, const Transform &t, uint32_t format)
+/* What the display declines is expected and counts apart from failures. */
+void FuxiM2mScaler::count(IOReturn status, uint32_t us, const Transform &t, uint32_t from, uint32_t format, bool display)
 {
     IOLockLock(lock_);
-    ++(status ? failures_ : transforms_);
+    ++(!status ? transforms_ : display && status == kIOReturnUnsupported ? declined_ : failures_);
     lastUs_ = us;
     if (us > maxUs_) maxUs_ = us;
-    const uint32_t done = transforms_, failed = failures_, longest = maxUs_;
+    const uint32_t done = transforms_, failed = failures_, declined = declined_, longest = maxUs_;
     const bool log = status ? logged_ < 256 : done <= 32;
     if (log) ++logged_;
     IOLockUnlock(lock_);
     setProperty("M2mTransforms", done, 32);
     setProperty("M2mFailures", failed, 32);
+    setProperty("M2mDisplayDeclined", declined, 32);
     setProperty("M2mLastStatus", uint32_t(status), 32);
     setProperty("M2mLastMicroseconds", us, 32);
     setProperty("M2mMaxMicroseconds", longest, 32);
-    if (log) IOLog("[m2m] %c%c%c%c %u.%ux%u.%u @%u,%u -> %ux%u @%u,%u flags 0x%llx: 0x%x, %u us\n", char(format >> 24), char(format >> 16), char(format >> 8), char(format),
+    if (log) IOLog("[m2m] %s%c%c%c%c %u.%ux%u.%u @%u,%u -> %c%c%c%c %ux%u @%u,%u flags 0x%llx: 0x%x, %u us\n", display ? "display " : "",
+                   char(from >> 24), char(from >> 16), char(from >> 8), char(from),
                    uint32_t(t.sw >> 16), uint32_t(t.sw & 0xffff), uint32_t(t.sh >> 16), uint32_t(t.sh & 0xffff), uint32_t(t.sx >> 16), uint32_t(t.sy >> 16),
-                   t.dw, t.dh, t.dx, t.dy, t.flags, uint32_t(status), us);
+                   char(format >> 24), char(format >> 16), char(format >> 8), char(format), t.dw, t.dh, t.dx, t.dy, t.flags, uint32_t(status), us);
 }
 
 /* ---- a client ---- */
 
-bool FuxiM2mClient::setup(FuxiM2mScaler *service, task_t task)
+bool FuxiM2mClient::setup(FuxiM2mScaler *service, task_t task, bool display)
 {
-    service_ = service; task_ = task;
+    service_ = service; task_ = task; display_ = display;
     lock_ = IOLockAlloc();
     filters_ = IONewZeroData(Filter, kFilters);
     return lock_ && filters_;
@@ -605,9 +641,9 @@ IOReturn FuxiM2mClient::transform(const Transform &t)
     if (!root) return kIOReturnNotReady;
     OSObject *dst = native_legacy_surface_lookup(root, t.dst, task_), *src = fill || !dst ? nullptr : native_legacy_surface_lookup(root, t.src, task_);
     IOReturn s = dst && (fill || src) ? kIOReturnSuccess : kIOReturnBadArgument;
-    const uint32_t cc = dst ? native_legacy_surface_format(dst) : 0;
-    const M2mFormat *format = m2mFormat(cc), *from = src ? m2mFormat(native_legacy_surface_format(src)) : format;
-    if (!s && (!format || !from || !m2mSameSamples(*format, *from))) s = kIOReturnUnsupported;
+    const uint32_t cc = dst ? native_legacy_surface_format(dst) : 0, sc = src ? native_legacy_surface_format(src) : cc;
+    const M2mFormat *format = m2mFormat(cc), *from = m2mFormat(sc);
+    if (!s && (!format || !from || !m2mSameSamples(*format, *from) || (display_ && !displayTakes(*format, src, dst)))) s = kIOReturnUnsupported;
     Request r{&t, format, from, src, dst, nullptr, kIOReturnSuccess, 0, false};
     uint32_t *filter = nullptr;
     if (!s && !fill && (t.flags & kCustomFilter)) {
@@ -622,7 +658,7 @@ IOReturn FuxiM2mClient::transform(const Transform &t)
         r.filter = filter;
     }
     if (!s) s = service_->submit(r);
-    service_->count(s, r.us, t, cc);
+    service_->count(s, r.us, t, sc, cc, display_);
     if (filter) IODeleteData(filter, uint32_t, M2mFilterWords);
     OSSafeReleaseNULL(src);
     OSSafeReleaseNULL(dst);
