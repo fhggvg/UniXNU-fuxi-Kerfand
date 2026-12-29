@@ -408,7 +408,7 @@ extern "C" OSObject *native_legacy_surface_copy_value(OSObject *surface, const c
         for (uint32_t i = 0; i < count && !known; ++i) known = seen[i] == now;
         if (!known) {{
             seen[count++] = now;
-            printf("fuxi-fb: surface format 0x%x matrix %u primaries %u transfer %u edr 0x%x/0x100000\n",
+            printf("fuxi-fb: surface format 0x%x matrix %u primaries %u transfer %u edr 0x%x/0x100000\\n",
                    format, all[0x3a], all[0x3b], all[0x3c], factor);
         }}
     }}
