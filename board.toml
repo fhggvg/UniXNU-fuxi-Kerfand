@@ -219,6 +219,7 @@ kernel_args = [
   "dpu-vblank=1",
   "vsync=120",
   "h16-plat=0x61",
+  "camera-caps=1",
   "fb-attributes=0",
   "ca-triple-buffer=1",
   "fb-gpu=1",
