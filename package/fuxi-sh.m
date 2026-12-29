@@ -184,6 +184,8 @@ static int cmdHelp(int argc, char **argv) {
         "  swipe <x1> <y1> <x2> <y2> [ms] Inject touch drag/swipe gesture\n"
         "  screenshot [path|-]         Capture LCD via CARenderServerRenderDisplay (PPM P6)\n"
         "  cpusample <pid> [s] [hz]    Sample running threads (CPU use and stacks)\n"
+        "  vmread <pid> <addr> [n]     Dump n bytes of a process (hex address, 8-byte words)\n"
+        "  vmread <pid> find <value>   Heap addresses of an aligned 8-byte hex value\n"
         "  reboot-fastboot             Mark SDAM48=0x02 and reset into fastboot\n"
         "  sleep <seconds>             Sleep for N seconds\n"
         "  ioreg [-t] [-p] [filter]    Walk IOService (-t IODeviceTree, -p props)\n"
@@ -2135,6 +2137,80 @@ static int cmdCpusample(int argc, char **argv) {
 }
 
 // ---------------------------------------------------------------------------
+// Builtin: vmread
+// ---------------------------------------------------------------------------
+extern kern_return_t mach_vm_region_recurse(vm_map_t, uint64_t *, uint64_t *, natural_t *, vm_region_recurse_info_t,
+                                            mach_msg_type_number_t *);
+
+// The search covers malloc regions only: device memory mapped into the process must not be read.
+static int vmFind(task_t task, uint64_t value) {
+    enum { kChunk = 1 << 20, kMaxHits = 64 };
+    uint8_t *buf = malloc(kChunk);
+    if (!buf) return 1;
+    uint64_t addr = 0, size = 0, got = 0;
+    natural_t depth = 0;
+    int hits = 0;
+    for (;; addr += size) {
+        struct vm_region_submap_info_64 info;
+        mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+        if (mach_vm_region_recurse(task, &addr, &size, &depth, (vm_region_recurse_info_t)&info, &cnt) != KERN_SUCCESS) break;
+        if (info.is_submap) {
+            depth++;
+            size = 0;
+            continue;
+        }
+        const unsigned tag = info.user_tag;
+        if (tag < VM_MEMORY_MALLOC || tag > VM_MEMORY_MALLOC_PROB_GUARD || !(info.protection & VM_PROT_WRITE)) continue;
+        for (uint64_t off = 0; off < size && hits < kMaxHits; off += kChunk) {
+            const uint64_t n = size - off < kChunk ? size - off : kChunk;
+            if (mach_vm_read_overwrite(task, addr + off, n, (uint64_t)buf, &got) != KERN_SUCCESS) continue;
+            for (uint64_t i = 0; i + 8 <= n && hits < kMaxHits; i += 8) {
+                uint64_t w;
+                memcpy(&w, buf + i, sizeof(w));
+                if (w == value) {
+                    printf("%llx\n", (unsigned long long)(addr + off + i));
+                    hits++;
+                }
+            }
+        }
+    }
+    free(buf);
+    return hits ? 0 : 1;
+}
+
+static int cmdVmread(int argc, char **argv) {
+    if (argc < 3 || (strcmp(argv[2], "find") == 0 && argc < 4)) {
+        fputs("usage: vmread <pid> <hex address> [bytes] | vmread <pid> find <hex value>\n", stderr);
+        return 2;
+    }
+    task_t task = MACH_PORT_NULL;
+    kern_return_t kr = task_for_pid(mach_task_self(), parseIntArg(argv[1], 0), &task);
+    if (kr != KERN_SUCCESS) {
+        fprintf(stderr, "vmread: task_for_pid: %s\n", mach_error_string(kr));
+        return 1;
+    }
+    int rc = 0;
+    if (strcmp(argv[2], "find") == 0) {
+        rc = vmFind(task, strtoull(argv[3], NULL, 16));
+    } else {
+        uint64_t words[512] = {0}, got = 0;
+        uint64_t n = argc > 3 ? strtoull(argv[3], NULL, 0) : 64;
+        if (n > sizeof(words)) n = sizeof(words);
+        n &= ~7ULL;
+        kr = mach_vm_read_overwrite(task, strtoull(argv[2], NULL, 16), n, (uint64_t)words, &got);
+        if (kr != KERN_SUCCESS) {
+            fprintf(stderr, "vmread: %s\n", mach_error_string(kr));
+            rc = 1;
+        } else {
+            for (uint64_t i = 0; i < n / 8; i++) printf("%016llx%c", (unsigned long long)words[i], (i & 3) == 3 ? '\n' : ' ');
+            if ((n / 8) & 3) putchar('\n');
+        }
+    }
+    (void)mach_port_deallocate(mach_task_self(), task);
+    return rc;
+}
+
+// ---------------------------------------------------------------------------
 // Command dispatch, tokenizer, redirection, pipes, and chaining
 // ---------------------------------------------------------------------------
 typedef int (*builtin_fn)(int argc, char **argv);
@@ -2153,6 +2229,7 @@ static const builtin_entry kBuiltins[] = {
     {"reboot-fastboot", cmdRebootFastboot},
     {"camdbg",    cmdCamdbg},
     {"cpusample", cmdCpusample},
+    {"vmread",    cmdVmread},
     {"sleep",     cmdSleep},
     {"ioreg",     cmdIoreg},
     {"kill",      cmdKill},
