@@ -100,6 +100,7 @@ extern "C" volatile int32_t native_backlight_stats[16] __attribute__((weak_impor
 extern "C" uint32_t fuxi_mm_rail_active_mask(void) __attribute__((weak_import));
 extern "C" uint32_t fuxi_mm_rail_clients_mask(void) __attribute__((weak_import));
 extern "C" volatile uint64_t native_adreno_fence_wake[8];
+extern "C" volatile uint32_t native_adreno_surface_waits[5];
 extern "C" void native_legacy_direct_snapshot(void);
 extern "C" volatile uint32_t native_data_persist_state, native_data_persist_header, native_data_write_back;
 extern "C" volatile uint64_t native_data_persist_pages, native_data_persist_writes, native_data_persist_syncs,
@@ -768,9 +769,9 @@ static void fuxiStallDiagThread(void *, wait_result_t) {
                &native_backlight_stats ? (int)native_backlight_stats[14] : 0,
                &native_backlight_stats ? (unsigned)native_backlight_stats[15] : 0u);
         {
-            char gbuf[224];
+            char gbuf[320];
             snprintf(gbuf, sizeof gbuf,
-                     "[fuxi-snap-gpu t=%us] dcvs L%u chg=%u err=%u busy=%u%% tb=%u wb=%u max=%uus@%uM | latch late=%u max=%uus avg=%uus fb=%u | e1 q=%llu fb=%llu cont=%llu/%lluus irq=%llu to=%llu | gq=%llu/%llu/%llu",
+                     "[fuxi-snap-gpu t=%us] dcvs L%u chg=%u err=%u busy=%u%% tb=%u wb=%u max=%uus@%uM | latch late=%u max=%uus avg=%uus fb=%u | e1 q=%llu fb=%llu cont=%llu/%lluus irq=%llu to=%llu | gq=%llu/%llu/%llu | surf w=%u max=%uus to=%u kept=%u pid=%u",
                      sec,
                      native_gpu_dcvs[1], native_gpu_dcvs[2], native_gpu_dcvs[3], native_gpu_dcvs[4],
                      native_gpu_dcvs[13], native_gpu_dcvs[14],
@@ -780,7 +781,9 @@ static void fuxiStallDiagThread(void *, wait_result_t) {
                      (unsigned long long)native_legacy_e1_stats[6], (unsigned long long)native_legacy_e1_stats[8],
                      (unsigned long long)native_legacy_e1_stats[12], (unsigned long long)native_legacy_e1_stats[13],
                      (unsigned long long)native_adreno_fence_wake[0], (unsigned long long)native_adreno_fence_wake[1],
-                     (unsigned long long)native_adreno_fence_wake[2]);
+                     (unsigned long long)native_adreno_fence_wake[2],
+                     native_adreno_surface_waits[0], native_adreno_surface_waits[1], native_adreno_surface_waits[2],
+                     native_adreno_surface_waits[3], native_adreno_surface_waits[4]);
             printf("%s\n", gbuf);
             if (&native_gpu_ifpc) {
                 uint32_t ao[3] = {}, pre[26] = {};
