@@ -218,6 +218,7 @@ kernel_args = [
   "dpu-ubwc=2",
   "dpu-vblank=1",
   "vsync=120",
+  "h16-plat=0x61",
   "ca-triple-buffer=1",
   "fb-gpu=1",
   "fb-bgra=1",
