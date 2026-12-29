@@ -53,6 +53,7 @@ uint64_t native_legacy_surface_height(OSObject *surface);
 uint64_t native_legacy_surface_stride(OSObject *surface);
 uint32_t native_legacy_surface_format(OSObject *surface);
 uint32_t native_legacy_surface_planes(OSObject *surface);
+IOReturn native_legacy_surface_device_unlock(OSObject *surface, uint32_t options);
 uint64_t fuxi_surface_plane_offset(OSObject *surface, uint32_t plane);
 uint64_t fuxi_surface_plane_stride(OSObject *surface, uint32_t plane);
 uint64_t fuxi_surface_plane_width(OSObject *surface, uint32_t plane);
@@ -535,6 +536,7 @@ IOReturn FuxiM2mScaler::perform(Request &r)
     if (!s) {
         for (unsigned p = 0; p < j.format->planes; ++p) {j.src.plane[p].gpu += from.iova; j.dst.plane[p].gpu += to.iova;}
         s = gpu_.run(j, src ? &from : nullptr, to);
+        if (!s) (void)native_legacy_surface_device_unlock(r.dst, 0);   /* the end of a device's write: the surface's seed advances */
     }
     const bool toFreed = gpu_.drop(&to), fromFreed = gpu_.drop(&from), freed = toFreed && fromFreed;
     /* After a failure of the GPU's (a timeout, a lost address space) the connection starts over; its close waits for the work. A surface the GPU
@@ -641,9 +643,9 @@ IOReturn FuxiM2mClient::transform(Transform &t)
     if (!root) return kIOReturnNotReady;
     OSObject *dst = native_legacy_surface_lookup(root, t.dst, task_), *src = fill || !dst ? nullptr : native_legacy_surface_lookup(root, t.src, task_);
     IOReturn s = dst && (fill || src) ? kIOReturnSuccess : kIOReturnBadArgument;
-    /* A rectangle without a size stands for the whole surface. */
-    if (src && !t.sw && !t.sh) {t.sx = t.sy = 0; t.sw = native_legacy_surface_width(src) << 16; t.sh = native_legacy_surface_height(src) << 16;}
-    if (dst && !t.dw && !t.dh) {t.dx = t.dy = 0; t.dw = uint32_t(native_legacy_surface_width(dst)); t.dh = uint32_t(native_legacy_surface_height(dst));}
+    /* A rectangle without a width or a height stands for the whole surface. */
+    if (src && (!t.sw || !t.sh)) {t.sx = t.sy = 0; t.sw = native_legacy_surface_width(src) << 16; t.sh = native_legacy_surface_height(src) << 16;}
+    if (dst && (!t.dw || !t.dh)) {t.dx = t.dy = 0; t.dw = uint32_t(native_legacy_surface_width(dst)); t.dh = uint32_t(native_legacy_surface_height(dst));}
     const uint32_t cc = dst ? native_legacy_surface_format(dst) : 0, sc = src ? native_legacy_surface_format(src) : cc;
     const M2mFormat *format = m2mFormat(cc), *from = m2mFormat(sc);
     if (!s && (!format || !from || !m2mSameSamples(*format, *from) || (display_ && !displayTakes(*format, src, dst)))) s = kIOReturnUnsupported;
