@@ -335,6 +335,10 @@ def tele_devices(sources: dict[str, Path]) -> list[dict]:
         for key in ('synchronizedStreamsClientBaseZoomFactorsByPortType', 'synchronizedStreamsSwitchOverParameters',
                     'synchronizedStreamsSlaveFrameRates'):
             dev[key] = copy.deepcopy(ref[key])
+        # The shift towards the next lens as a function of the zoom needs the calibrated position of every lens. The
+        # devices of V57 do not use it.
+        for key in ('parallaxMitigationBasedOnZoomFactorEnabled', 'minDistanceForBravoParallaxShift'):
+            dev['synchronizedStreamsSwitchOverParameters'].pop(key, None)
         dev['synchronizedStreamsBaseZoomFactorOverrides'] = fuxi_zoom_factors(
             list(dev['synchronizedStreamsClientBaseZoomFactorsByPortType']))
     return out
