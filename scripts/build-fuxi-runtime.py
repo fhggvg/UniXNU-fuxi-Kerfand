@@ -171,6 +171,14 @@ def addon_hashes(path, work, system_executables=None):
     return sorted(set(hashes))
 
 
+# CoreAnimation writes tone mapped HDR video to 'w30r' on a device without Apple's HDR hardware. The DPU cannot scan that format out and the GPU
+# driver converts it on the CPU. The option selects 'l10r' (0x6c313072), 10-bit RGB that both take as it is; QuartzCore keeps the float it
+# parses and reads its bits as the format code.
+OS_JOB_ENVIRONMENT = {
+    'com.apple.backboardd': {'CA_HDR_OUTPUT_PIXEL_FORMAT': '%.9g' % struct.unpack('<f', struct.pack('>4s', b'l10r')[::-1])[0]},
+}
+
+
 def merge_launchd_cache(source, daemons, destination, job_environment=None, job_overrides=None):
     original = plistlib.loads(source.read_bytes())
     merged = plistlib.loads(source.read_bytes())
@@ -799,7 +807,8 @@ def _build_with_mount(request, out, work, summary, pagesize, device, seed, data_
                     mount / 'System/Library/xpc/launchd.plist',
                     merged_daemons,
                     wifi / 'xpc/launchd.plist',
-                    request.get('launchd_job_environment'),
+                    {label: {**OS_JOB_ENVIRONMENT.get(label, {}), **(request.get('launchd_job_environment') or {}).get(label, {})}
+                     for label in {**OS_JOB_ENVIRONMENT, **(request.get('launchd_job_environment') or {})}},
                     bluetooth_report.get('launchd_job_overrides') if bluetooth_report else None,
                 )
             cache_report.update(sign_launchd_cache(wifi / 'xpc/launchd.plist', pagesize=pagesize))
