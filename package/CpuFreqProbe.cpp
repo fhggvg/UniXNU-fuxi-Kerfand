@@ -70,6 +70,7 @@ volatile uint32_t native_cpufreq_count;
 volatile uint32_t sheng_bright_save = 0u;
 extern volatile uint32_t native_adreno_method_stats[22][4] __attribute__((weak_import));
 uint32_t native_adreno_submit_count(void) __attribute__((weak_import));
+uint32_t fuxi_mm_rail_clients_mask(void) __attribute__((weak_import));
 extern volatile uint32_t native_hid_input_events[8] __attribute__((weak_import));
 extern volatile int32_t native_keyboard_hid_stats[6] __attribute__((weak_import));
 extern volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
@@ -737,7 +738,9 @@ void governorThread(void *, wait_result_t) {
         }
         const int32_t skinMc = gSkinLimit && haveTsnap ? tsnap.skin_mc : kThermalNone;
         uint32_t skinKHz[3] = {};
-        fuxi_skin_update(&skinSt, skinMc, powerMode == SHENG_PM_HIGH_POWER, skinKHz);
+        const bool cameraOn = &fuxi_mm_rail_clients_mask && (fuxi_mm_rail_clients_mask() & 1u);   // FUXI_MM_CLIENT_CAMERA
+        fuxi_skin_update(&skinSt, skinMc, cameraOn ? FUXI_SCENE_CAMERA : powerMode == SHENG_PM_HIGH_POWER ? FUXI_SCENE_PERFORMANCE :
+                         FUXI_SCENE_NORMAL, skinKHz);
         if (touching && powerMode != SHENG_PM_LOW_POWER) fuxi_scroll_raise(skinMc, skinKHz);
         const uint32_t heatMask = kAllCpus & ~(heatPaused | (skinSt.ccc ? (uint32_t)FUXI_SKIN_CCC_CPUS : 0u) |
             (haveTsnap && tsnap.xo_tier ? (uint32_t)FUXI_XO_PAUSE_CPUS : 0u));

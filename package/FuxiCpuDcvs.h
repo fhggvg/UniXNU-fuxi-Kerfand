@@ -120,12 +120,24 @@ static const struct fuxi_skin_step fuxi_skin_perf_prime[] FUXI_DCVS_RO_CONST = {
     { 39000, 37000, 1843200 }, { 41000, 39000, 1593600 }, { 42000, 41000, 1248000 }, { 43000, 42000, 1132800 },
     { 45000, 44000, 1132800 }, { 46000, 45000, 998400 }, { 47000, 46000, 864000 }, { 48000, 47000, 729600 }, { 50000, 48000, 729600 },
 };
-/* [thermald] NORMAL-MONITOR-CCC: CPUs 3, 4 and 7 are taken away. */
-enum { FUXI_SKIN_CCC_TRIG_MC = 50000, FUXI_SKIN_CCC_CLR_MC = 48000, FUXI_SKIN_CCC_CPUS = 0x98 };
+/* The stock camera scene (thermal-camera.conf CAMERA-SS-CPU0, CPU3 and CPU7), which the framework selects for the camera app; here
+ * while the camera holds its rails. */
+static const struct fuxi_skin_step fuxi_skin_camera_silver[] FUXI_DCVS_RO_CONST = { { 48000, 46000, 1113600 } };
+static const struct fuxi_skin_step fuxi_skin_camera_gold[] FUXI_DCVS_RO_CONST = {
+    { 35000, 33000, 2323200 }, { 37000, 35000, 1920000 }, { 39000, 37000, 1651200 }, { 41000, 39000, 1536000 },
+    { 43000, 41000, 1401600 }, { 45000, 43000, 1401600 }, { 47000, 45000, 1171200 }, { 48000, 47000, 614400 },
+};
+static const struct fuxi_skin_step fuxi_skin_camera_prime[] FUXI_DCVS_RO_CONST = {
+    { 35000, 33000, 2342400 }, { 37000, 35000, 1977600 }, { 39000, 37000, 1843200 }, { 41000, 39000, 1478400 },
+    { 43000, 41000, 1478400 }, { 45000, 43000, 1363200 }, { 47000, 45000, 1132800 }, { 48000, 47000, 729600 },
+};
+enum { FUXI_SCENE_NORMAL = 0, FUXI_SCENE_PERFORMANCE = 1, FUXI_SCENE_CAMERA = 2 };
+/* [thermald] NORMAL-MONITOR-CCC and CAMERA-MONITOR-CCC: CPUs 3, 4 and 7 are taken away. */
+enum { FUXI_SKIN_CCC_TRIG_MC = 50000, FUXI_SKIN_CCC_CAMERA_TRIG_MC = 49000, FUXI_SKIN_CCC_CLR_MC = 48000, FUXI_SKIN_CCC_CPUS = 0x98 };
 
 struct fuxi_skin_state {
     uint16_t rows[FUXI_CPU_DOMAINS];    /* applying rows, one bit each */
-    uint8_t performance, ccc;
+    uint8_t scene, ccc;
 };
 
 static inline uint32_t fuxi_skin_rows(uint16_t *rows, const struct fuxi_skin_step *steps, unsigned count, int32_t skin_mc)
@@ -141,16 +153,24 @@ static inline uint32_t fuxi_skin_rows(uint16_t *rows, const struct fuxi_skin_ste
 #define FUXI_SKIN_ROWS(rows, steps, mc) fuxi_skin_rows(rows, steps, (unsigned)(sizeof(steps) / sizeof((steps)[0])), mc)
 
 /* The frequency limits at a case temperature, 0 for none. Without a reading the limits are lifted. */
-static inline void fuxi_skin_update(struct fuxi_skin_state *st, int32_t skin_mc, int performance, uint32_t khz[FUXI_CPU_DOMAINS])
+static inline void fuxi_skin_update(struct fuxi_skin_state *st, int32_t skin_mc, unsigned scene, uint32_t khz[FUXI_CPU_DOMAINS])
 {
-    const uint8_t perf = performance ? 1u : 0u;
-    if (st->performance != perf || skin_mc == FUXI_TEMP_NONE) {
+    const int perf = scene == FUXI_SCENE_PERFORMANCE;
+    if (st->scene != scene || skin_mc == FUXI_TEMP_NONE) {
         for (unsigned d = 0; d < FUXI_CPU_DOMAINS; ++d) st->rows[d] = 0u;
-        st->performance = perf;
+        st->scene = (uint8_t)scene;
     }
     if (skin_mc == FUXI_TEMP_NONE) {
         st->ccc = 0u;
         for (unsigned d = 0; d < FUXI_CPU_DOMAINS; ++d) khz[d] = 0u;
+        return;
+    }
+    if (scene == FUXI_SCENE_CAMERA) {
+        khz[0] = FUXI_SKIN_ROWS(&st->rows[0], fuxi_skin_camera_silver, skin_mc);
+        khz[1] = FUXI_SKIN_ROWS(&st->rows[1], fuxi_skin_camera_gold, skin_mc);
+        khz[2] = FUXI_SKIN_ROWS(&st->rows[2], fuxi_skin_camera_prime, skin_mc);
+        if (skin_mc >= FUXI_SKIN_CCC_CAMERA_TRIG_MC) st->ccc = 1u;
+        else if (skin_mc <= FUXI_SKIN_CCC_CLR_MC) st->ccc = 0u;
         return;
     }
     khz[0] = FUXI_SKIN_ROWS(&st->rows[0], fuxi_skin_silver, skin_mc);
