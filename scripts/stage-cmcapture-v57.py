@@ -54,7 +54,7 @@ import ipsw_remote
 # from /System/Library/PrivateFrameworks/CMCapture.framework/V57/BringupDefaultOverrides.plist
 # under the top-level dictionary "AVFCaptureBringupDefaultOverrides".
 # Every entry below overrides a V57AP default of 1 (or non-zero max FPS) to 0 strictly
-# because SM8550 lacks Apple Neural Engine (H11ANEIn) or Pearl/TrueDepth IR hardware.
+# because SM8550 lacks Apple Neural Engine (H11ANEIn), Pearl/TrueDepth IR hardware, or data the driver would have to supply.
 BRINGUP_DEFAULT_OVERRIDES: dict[str, int] = {
     # Apple Neural Engine physically absent on SM8550 (MGGetBoolAnswer("HasAppleNeuralEngine") == 0)
     'CMGQHasAppleNeuralEngine': 0,
@@ -98,6 +98,11 @@ BRINGUP_DEFAULT_OVERRIDES: dict[str, int] = {
     'CMGQFrontFacingCameraSupportsCinematicVideo4K': 0,
     'CMGQRearFacingCameraCinematicVideoMaxFPS': 0,
     'CMGQFrontFacingCameraCinematicVideoMaxFPS': 0,
+
+    # Spatial photos and videos combine the wide and the ultra wide camera with their factory calibrated distance and
+    # orientation. The driver has no such calibration and reports an identity matrix (0x7005).
+    'AVGQMZMLNHBX4MFF5QD4PJWZFEVCEI': 0,  # CAMCaptureCapabilities.spatialModeSupported
+    'AVGQBWQSOG5QWWG276TG2HH4RGJZDA': 0,
 }
 
 # package/fuxi-camera-caps.m applies the same entries to the capability table CameraUI reads (AVGestalt in AVFCapture,
@@ -146,6 +151,9 @@ ANE_FORMAT_BOOL_KEYS: frozenset[str] = frozenset({
     # ISP reports. Without them the stabilizer drops each frame and no video track is written. Apple uses this value
     # for its 120 fps formats.
     'VideoSTFSupported',
+    # Spatial photos and videos, see BRINGUP_DEFAULT_OVERRIDES.
+    'StereoPhotoCaptureSupported',
+    'StereoVideoCaptureSupported',
 })
 
 # Integer feature versions whose input comes from Apple hardware. Green ghost mitigation reads the keypoint
