@@ -100,6 +100,17 @@ BRINGUP_DEFAULT_OVERRIDES: dict[str, int] = {
     'CMGQFrontFacingCameraCinematicVideoMaxFPS': 0,
 }
 
+# package/fuxi-camera-caps.m applies the same entries to the capability table CameraUI reads (AVGestalt in AVFCapture,
+# same names after the four-letter prefix). These entries stay at the V57 value there, because CameraUI derives
+# features from them that this board has.
+INTERFACE_KEEPS_DEFAULT: tuple[str, ...] = (
+    'CMGQHasAppleNeuralEngine',  # Live Text in the viewfinder and document scanning
+    'CMGQDeviceSupportsCameraDeferredProcessing',  # photos ask for the highest quality instead of the balanced one
+    'CMGQPearlCameraCapability',  # the device front photos are taken with
+    'CMGQRearFacingCameraCinematicVideoMaxFPS',  # read only with cinematic video
+    'CMGQFrontFacingCameraCinematicVideoMaxFPS',
+)
+
 # ANE-only / Pearl-depth format and device boolean flags inside AVCaptureSession.plist
 # and Front*-DeviceInfoBase.plist. Only toggled to False when already present as bool True.
 ANE_FORMAT_BOOL_KEYS: frozenset[str] = frozenset({
@@ -401,7 +412,8 @@ def add_revision(out_v57: Path, files_report: dict[str, dict], use_plutil: bool)
 
 
 def build_bringup_default_overrides(tele: bool = False) -> dict:
-    return {'AVFCaptureBringupDefaultOverrides': {**BRINGUP_DEFAULT_OVERRIDES, **(TELE_GESTALT if tele else {})}}
+    return {'AVFCaptureBringupDefaultOverrides': {**BRINGUP_DEFAULT_OVERRIDES, **(TELE_GESTALT if tele else {})},
+            'CameraInterfaceKeepsDefault': list(INTERFACE_KEEPS_DEFAULT)}
 
 
 def write_binary_plist(data: dict, dest: Path, use_plutil: bool = True) -> str:
