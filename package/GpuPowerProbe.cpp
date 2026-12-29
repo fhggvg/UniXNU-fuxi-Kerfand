@@ -3038,6 +3038,13 @@ void gpuDcvsThread(void *, wait_result_t) {
         (void)__atomic_exchange_n(&gDcvsPendingDisplayWait, uint64_t(0), __ATOMIC_ACQ_REL);
         if (&sheng_system_sleeping && __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE))
             continue;
+        {
+            const uint32_t votedNow = native_gpu_perf_vote[0];
+            if (votedNow >= 1u && votedNow <= kGpuTop && cur != votedNow) {
+                cur = votedNow;
+                native_gpu_dcvs[1] = cur;
+            }
+        }
         const uint64_t busy = gpuBusyTicks(), t = mach_absolute_time();
         {
             uint32_t gxSt = 3u;
