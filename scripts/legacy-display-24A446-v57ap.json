@@ -1578,7 +1578,9 @@
   "_fuxi_surface_plane_height": "0xfffffe000a332fec",
   "_fuxi_surface_plane_stride": "0xfffffe000a333250",
   "_fuxi_surface_plane_element": "0xfffffe000a33331c",
-  "_fuxi_surface_attachments": "0xfffffe000a336cd8"
+  "_fuxi_surface_attachments": "0xfffffe000a336cd8",
+  "_native_legacy_surface_device_lock": "0xfffffe000a335fe8",
+  "_native_legacy_surface_device_unlock": "0xfffffe000a336048"
  },
  "checks": [
   [
@@ -1648,6 +1650,22 @@
   [
    "0xfffffe000a336cd8",
    "5f2403d57f2303d5ff4303d1"
+  ],
+  [
+   "0xfffffe000a335fe8",
+   "5f2403d57f2303d5f44fbea9"
+  ],
+  [
+   "0xfffffe000a336008",
+   "68424f3928012836"
+  ],
+  [
+   "0xfffffe000a336048",
+   "5f2403d57f2303d5f44fbea9"
+  ],
+  [
+   "0xfffffe000a336094",
+   "080e40b908050011080e00b9"
   ],
   [
    "0xfffffe000a187abc",
