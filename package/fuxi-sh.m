@@ -16,6 +16,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <limits.h>
+#include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <math.h>
 #include <poll.h>
@@ -182,6 +183,7 @@ static int cmdHelp(int argc, char **argv) {
         "  tap <x> <y> [hold_ms]       Inject touch tap (pixels or 0..1 normalized coords)\n"
         "  swipe <x1> <y1> <x2> <y2> [ms] Inject touch drag/swipe gesture\n"
         "  screenshot [path|-]         Capture LCD via CARenderServerRenderDisplay (PPM P6)\n"
+        "  cpusample <pid> [s] [hz]    Sample running threads (CPU use and stacks)\n"
         "  reboot-fastboot             Mark SDAM48=0x02 and reset into fastboot\n"
         "  sleep <seconds>             Sleep for N seconds\n"
         "  ioreg [-t] [-p] [filter]    Walk IOService (-t IODeviceTree, -p props)\n"
@@ -2012,6 +2014,126 @@ static int cmdCamdbg(int argc, char **argv) {
 }
 
 // ---------------------------------------------------------------------------
+// Builtin: cpusample
+// ---------------------------------------------------------------------------
+extern kern_return_t mach_vm_read_overwrite(vm_map_t, uint64_t, uint64_t, uint64_t, uint64_t *);
+
+#define CS_PTR(p) ((p) & 0x7fffffffffULL)
+enum { kCsDepth = 24, kCsMaxStacks = 60000, kCsMaxThreads = 512 };
+typedef struct { uint64_t pc[kCsDepth]; uint64_t tid; int n; } cs_stack;
+typedef struct { uint64_t tid, us0, us1; char name[64]; } cs_thread;
+
+static uint64_t csThreadMicros(thread_act_t t, integer_t *state, integer_t *flags) {
+    thread_basic_info_data_t b;
+    mach_msg_type_number_t c = THREAD_BASIC_INFO_COUNT;
+    if (thread_info(t, THREAD_BASIC_INFO, (thread_info_t)&b, &c) != KERN_SUCCESS) return 0;
+    if (state) *state = b.run_state;
+    if (flags) *flags = b.flags;
+    return (uint64_t)(b.user_time.seconds + b.system_time.seconds) * 1000000ULL +
+           (uint64_t)(b.user_time.microseconds + b.system_time.microseconds);
+}
+
+// Prints per-thread CPU use and one "S <tid> <pc> <lr> <caller>..." line per running thread and sample.
+static int cmdCpusample(int argc, char **argv) {
+    if (argc < 2) {
+        fputs("usage: cpusample <pid> [seconds] [hz]\n", stderr);
+        return 2;
+    }
+    const int pid = parseIntArg(argv[1], 0);
+    const int sec = argc > 2 ? parseIntArg(argv[2], 2) : 2;
+    const int hz  = argc > 3 ? parseIntArg(argv[3], 100) : 100;
+    if (pid <= 0 || sec <= 0 || sec > 30 || hz <= 0 || hz > 1000) return 2;
+    task_t task = MACH_PORT_NULL;
+    kern_return_t kr = task_for_pid(mach_task_self(), pid, &task);
+    if (kr != KERN_SUCCESS) {
+        fprintf(stderr, "cpusample: task_for_pid(%d): %s\n", pid, mach_error_string(kr));
+        return 1;
+    }
+    struct task_dyld_info di;
+    memset(&di, 0, sizeof(di));
+    mach_msg_type_number_t dc = TASK_DYLD_INFO_COUNT;
+    (void)task_info(task, TASK_DYLD_INFO, (task_info_t)&di, &dc);
+    uint64_t slide = 0, got = 0;
+    // dyld_all_image_infos.sharedCacheSlide
+    (void)mach_vm_read_overwrite(task, di.all_image_info_addr + 0x98, 8, (uint64_t)&slide, &got);
+    printf("slide 0x%llx\n", (unsigned long long)slide);
+
+    cs_stack *stacks = calloc(kCsMaxStacks, sizeof(cs_stack));
+    cs_thread *threads = calloc(kCsMaxThreads, sizeof(cs_thread));
+    if (!stacks || !threads) return 1;
+    int ns = 0, nt = 0;
+    const int samples = sec * hz;
+    struct timeval a, b;
+    gettimeofday(&a, NULL);
+    for (int k = 0; k < samples; k++) {
+        thread_act_array_t list = NULL;
+        mach_msg_type_number_t count = 0;
+        if (task_threads(task, &list, &count) != KERN_SUCCESS) break;
+        for (mach_msg_type_number_t i = 0; i < count; i++) {
+            integer_t state = 0, flags = 0;
+            const uint64_t us = csThreadMicros(list[i], &state, &flags);
+            const bool running = state == TH_STATE_RUNNING && !(flags & TH_FLAGS_IDLE);
+            if (running || k == 0 || k == samples - 1) {
+                thread_identifier_info_data_t id;
+                memset(&id, 0, sizeof(id));
+                mach_msg_type_number_t ic = THREAD_IDENTIFIER_INFO_COUNT;
+                (void)thread_info(list[i], THREAD_IDENTIFIER_INFO, (thread_info_t)&id, &ic);
+                int j = 0;
+                while (j < nt && threads[j].tid != id.thread_id) j++;
+                if (j == nt && nt < kCsMaxThreads) {
+                    nt++;
+                    threads[j].tid = id.thread_id;
+                    threads[j].us0 = us;
+                    thread_extended_info_data_t e;
+                    mach_msg_type_number_t ec = THREAD_EXTENDED_INFO_COUNT;
+                    if (thread_info(list[i], THREAD_EXTENDED_INFO, (thread_info_t)&e, &ec) == KERN_SUCCESS) {
+                        strlcpy(threads[j].name, e.pth_name, sizeof(threads[j].name));
+                    }
+                }
+                if (j < kCsMaxThreads) threads[j].us1 = us;
+                // arm_thread_state64: x0..x28, fp, lr, sp, pc
+                uint64_t st[ARM_THREAD_STATE64_COUNT / 2 + 1];
+                mach_msg_type_number_t sc = ARM_THREAD_STATE64_COUNT;
+                if (running && ns < kCsMaxStacks &&
+                    thread_get_state(list[i], ARM_THREAD_STATE64, (thread_state_t)st, &sc) == KERN_SUCCESS) {
+                    cs_stack *z = &stacks[ns++];
+                    z->tid = id.thread_id;
+                    z->pc[z->n++] = CS_PTR(st[32]);
+                    z->pc[z->n++] = CS_PTR(st[30]);
+                    uint64_t fp = CS_PTR(st[29]);
+                    while (z->n < kCsDepth && fp) {
+                        uint64_t f[2] = { 0, 0 };
+                        if (mach_vm_read_overwrite(task, fp, sizeof(f), (uint64_t)f, &got) != KERN_SUCCESS || !f[1]) break;
+                        z->pc[z->n++] = CS_PTR(f[1]);
+                        if (CS_PTR(f[0]) <= fp) break;
+                        fp = CS_PTR(f[0]);
+                    }
+                }
+            }
+            (void)mach_port_deallocate(mach_task_self(), list[i]);
+        }
+        (void)vm_deallocate(mach_task_self(), (vm_address_t)list, count * sizeof(*list));
+        usleep((useconds_t)(1000000 / hz));
+    }
+    gettimeofday(&b, NULL);
+    const double dt = (double)(b.tv_sec - a.tv_sec) + (double)(b.tv_usec - a.tv_usec) / 1e6;
+    printf("seconds %.2f stacks %d\n", dt, ns);
+    for (int j = 0; j < nt; j++) {
+        const double pct = (double)(threads[j].us1 - threads[j].us0) / dt / 1e4;
+        if (pct >= 1.0) printf("T %llu %.1f%% %s\n", (unsigned long long)threads[j].tid, pct, threads[j].name);
+    }
+    for (int i = 0; i < ns; i++) {
+        printf("S %llu", (unsigned long long)stacks[i].tid);
+        for (int k = 0; k < stacks[i].n; k++) printf(" %llx", (unsigned long long)stacks[i].pc[k]);
+        putchar('\n');
+    }
+    free(threads);
+    free(stacks);
+    (void)mach_port_deallocate(mach_task_self(), task);
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
 // Command dispatch, tokenizer, redirection, pipes, and chaining
 // ---------------------------------------------------------------------------
 typedef int (*builtin_fn)(int argc, char **argv);
@@ -2029,6 +2151,7 @@ static const builtin_entry kBuiltins[] = {
     {"screenshot", cmdScreenshot},
     {"reboot-fastboot", cmdRebootFastboot},
     {"camdbg",    cmdCamdbg},
+    {"cpusample", cmdCpusample},
     {"sleep",     cmdSleep},
     {"ioreg",     cmdIoreg},
     {"kill",      cmdKill},
