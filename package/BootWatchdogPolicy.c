@@ -68,7 +68,7 @@ char PE_builtin_boot_args[] =
     "owner-staged-apps=1 owner-dataprotect=1 uefi-watchdog=0 log=1 "
     "sched_preemption_disable_debug_mode=0 interrupt-masked-debug-mode=0 validation_disables=0x11040 "
     "timebase-user=1 cs-lazy=1 boot-payload-release=1 "
-    "thermal=1 thermal-ms=100 cpufreq-boost=1 gpu-pool=0 "
+    "thermal=1 thermal-ms=100 cpufreq-boost=1 cpufreq-skin=0 gpu-pool=0 "
     "gpu-dcvs-boost-ms=100 gpu-dcvs-hid-boost=1 "
     "vsync-fixed=1 kernel_stack_pages=2 acm_fastsim=1 "
     "wifi-aspm=1 native-ufs-ah8=15 armcpu-psci-idle=2 armcpu-edge=1 armcpu-spi-mask=7 "
@@ -77,7 +77,7 @@ char PE_builtin_boot_args[] =
     "lite=0 no-lc=1 jetsam-min-mb=256 "
     "ios-auth-compat=1 ios-store-compat=1 unixnu-fp-pager=1 thid_should_crash=0 "
     "m2m=1 m2m-vt=1 cam-jpeg=1 "
-    "disable-jobs=com.apple.ReportMemoryException"
+    "disable-jobs=com.apple.ReportMemoryException,com.apple.siriactionsd,com.apple.modelcatalogd"
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     " gop-timed-present=1 platform-sleep=1 thermal-level=1 board-clock=7"
 #endif
