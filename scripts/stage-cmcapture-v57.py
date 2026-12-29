@@ -25,6 +25,7 @@ AVFCapture / CameraUI disassembly and /System/Library/ImagingNetworks/):
   - Pearl / TrueDepth IR projector (physically absent on Xiaomi 13 SM8550).
 
 Non-ANE GPU/ISP/VPU capabilities are explicitly preserved:
+  - BWNRFProcessorController (stillImageNoiseReductionAndFusionScheme=5, NRFParameters v4)
   - MattingParameters.Version=2 (asserted >= 2 by FigCapturePhotonicEngineSinkPipeline)
   - Wide / UltraWide / DualWide / Front cameras, Photo, Video (720p/1080p/4K), Slo-Mo,
     Pano, Live Photo, Flash, HEVC, SmartHDR, AutoFocus, FaceTracking, WideColor, OIS, EIS.
@@ -149,12 +150,6 @@ FRONT_DEVICE_INFO_FILES: tuple[str, ...] = (
 def _transform_device_tree(obj, stats: dict[str, int]) -> None:
     """Recursively disable ANE/depth-only capability flags in AVCaptureDevice / DeviceInfoBase dicts."""
     if isinstance(obj, dict):
-        # NRF v4 (scheme 5, back camera only) needs the M2M scaler for its pyramid: _m2mController is nil here
-        # (PyramidStageV4.m:868) and still processing fails as a whole. Without the key a device takes the
-        # path of the other cameras, which encodes the processed still of the ISP.
-        if 'stillImageNoiseReductionAndFusionScheme' in obj:
-            del obj['stillImageNoiseReductionAndFusionScheme']
-            stats['removed_nrf_scheme'] = stats.get('removed_nrf_scheme', 0) + 1
         if 'FSDNetCompanionFormat' in obj:
             del obj['FSDNetCompanionFormat']
             stats['removed_fsdnet_companion'] = stats.get('removed_fsdnet_companion', 0) + 1
@@ -238,6 +233,25 @@ def transform_camera_setup(data: dict) -> tuple[dict, dict[str, int]]:
         raise ValueError('CameraSetup.plist NRFParameters.Version must remain intact')
 
     return out, stats
+
+
+def add_revision(out_v57: Path, files_report: dict[str, dict], use_plutil: bool) -> str:
+    """Write one revision of the overlay content into every plist that keys the capture source cache.
+
+    cameracaptured keeps the parsed devices in com.apple.cameracapture.volatile.plist and drops them only when
+    the newest modification time of AVCaptureSession.plist and the *-DeviceInfoBase.plist files changes
+    (CMCapture 0x1b05ab28c). The addon unpacker rewrites changed files only, at a time when the clock is not
+    set yet, so an unchanged file with a later time would keep the old devices alive."""
+    names = sorted(['AVCaptureSession.plist', *(p.name for p in out_v57.glob('*-DeviceInfoBase.plist'))])
+    revision = hashlib.sha256(b''.join((out_v57 / n).read_bytes() for n in names)).hexdigest()[:16]
+    for name in names:
+        data = plistlib.loads((out_v57 / name).read_bytes())
+        data['OverlayRevision'] = revision
+        entry = files_report[name]
+        entry['sha256'] = write_binary_plist(data, out_v57 / name, use_plutil=use_plutil)
+        entry['bytes'] = (out_v57 / name).stat().st_size
+        entry.pop('passthrough', None)
+    return revision
 
 
 def build_bringup_default_overrides() -> dict:
@@ -332,8 +346,11 @@ def stage_v57_overlay(os_root: Path, output_dir: Path, use_plutil: bool = True) 
             'passthrough': True,
         }
 
+    revision = add_revision(out_v57, files_report, use_plutil)
+
     report = {
         'overlay_prefix': 'cmcapture-v57',
+        'revision': revision,
         'mount_point': '/System/Library/PrivateFrameworks/CMCapture.framework/V57',
         'files': files_report,
     }
