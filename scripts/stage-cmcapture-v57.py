@@ -157,6 +157,11 @@ ANE_FORMAT_BOOL_KEYS: frozenset[str] = frozenset({
     # ISP reports. Without them the stabilizer drops each frame and no video track is written. Apple uses this value
     # for its 120 fps formats.
     'VideoSTFSupported',
+    # The gain map of an HDR photo is computed from local tone curves for HDR (LTMLookUpTables_HLG), which NRFV4 derives
+    # from an underexposed frame of the burst. Every frame of the burst has the same exposure here, and without the
+    # curves NRFV4 fails the whole photo (GainMapStageV4.m:836). With this value photos are SDR. Apple uses it for
+    # 1920x1440-422-10Bit.
+    'GainMapSupported',
     # Spatial photos and videos, see BRINGUP_DEFAULT_OVERRIDES.
     'StereoPhotoCaptureSupported',
     'StereoVideoCaptureSupported',
