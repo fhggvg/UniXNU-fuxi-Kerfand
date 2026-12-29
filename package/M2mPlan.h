@@ -18,28 +18,41 @@
 #include "M2mFilter.h"
 
 enum {M2mVTaps = 9, M2mHTaps = 15, M2mPhases = 32, M2mFilterWords = 2 * M2mPhases * (M2mVTaps + M2mHTaps)};
-enum {M2mClassR8, M2mClassRG8, M2mClassR16, M2mClassRG16, M2mClassRGBA8};
-struct M2mFormat {uint32_t fourcc; uint8_t planes, cls[2], lowBits, subX, subY;};
+enum {M2mClassR8, M2mClassRG8, M2mClassR16, M2mClassRG16, M2mClassRGBA8, M2mClassP10Y, M2mClassP10C};
+struct M2mFormat {uint32_t fourcc; uint8_t planes, cls[2], lowBits, subX, subY; bool video, packed;};   /* video: the video range; packed: three 10 bit samples in a word */
 static constexpr uint32_t m2mCC(const char (&s)[5]) {return uint32_t(uint8_t(s[0])) << 24 | uint32_t(uint8_t(s[1])) << 16 | uint32_t(uint8_t(s[2])) << 8 | uint8_t(s[3]);}
 static inline const M2mFormat *m2mFormat(uint32_t fourcc)
 {
     M2M_RO static const M2mFormat table[] = {
-        {m2mCC("420f"), 2, {M2mClassR8, M2mClassRG8}, 0, 2, 2}, {m2mCC("420v"), 2, {M2mClassR8, M2mClassRG8}, 0, 2, 2},
-        {m2mCC("422f"), 2, {M2mClassR8, M2mClassRG8}, 0, 2, 1}, {m2mCC("422v"), 2, {M2mClassR8, M2mClassRG8}, 0, 2, 1},
-        {m2mCC("444f"), 2, {M2mClassR8, M2mClassRG8}, 0, 1, 1}, {m2mCC("444v"), 2, {M2mClassR8, M2mClassRG8}, 0, 1, 1},
-        {m2mCC("xf20"), 2, {M2mClassR16, M2mClassRG16}, 6, 2, 2}, {m2mCC("x420"), 2, {M2mClassR16, M2mClassRG16}, 6, 2, 2},
-        {m2mCC("xf22"), 2, {M2mClassR16, M2mClassRG16}, 6, 2, 1}, {m2mCC("x422"), 2, {M2mClassR16, M2mClassRG16}, 6, 2, 1},
-        {m2mCC("xf44"), 2, {M2mClassR16, M2mClassRG16}, 6, 1, 1}, {m2mCC("x444"), 2, {M2mClassR16, M2mClassRG16}, 6, 1, 1},
-        {m2mCC("L008"), 1, {M2mClassR8, 0}, 0, 1, 1}, {m2mCC("L016"), 1, {M2mClassR16, 0}, 0, 1, 1},
-        {m2mCC("BGRA"), 1, {M2mClassRGBA8, 0}, 0, 1, 1},
+        {m2mCC("420f"), 2, {M2mClassR8, M2mClassRG8}, 0, 2, 2, false, false}, {m2mCC("420v"), 2, {M2mClassR8, M2mClassRG8}, 0, 2, 2, true, false},
+        {m2mCC("422f"), 2, {M2mClassR8, M2mClassRG8}, 0, 2, 1, false, false}, {m2mCC("422v"), 2, {M2mClassR8, M2mClassRG8}, 0, 2, 1, true, false},
+        {m2mCC("444f"), 2, {M2mClassR8, M2mClassRG8}, 0, 1, 1, false, false}, {m2mCC("444v"), 2, {M2mClassR8, M2mClassRG8}, 0, 1, 1, true, false},
+        {m2mCC("xf20"), 2, {M2mClassR16, M2mClassRG16}, 6, 2, 2, false, false}, {m2mCC("x420"), 2, {M2mClassR16, M2mClassRG16}, 6, 2, 2, true, false},
+        {m2mCC("xf22"), 2, {M2mClassR16, M2mClassRG16}, 6, 2, 1, false, false}, {m2mCC("x422"), 2, {M2mClassR16, M2mClassRG16}, 6, 2, 1, true, false},
+        {m2mCC("xf44"), 2, {M2mClassR16, M2mClassRG16}, 6, 1, 1, false, false}, {m2mCC("x444"), 2, {M2mClassR16, M2mClassRG16}, 6, 1, 1, true, false},
+        {m2mCC("L008"), 1, {M2mClassR8, 0}, 0, 1, 1, false, false}, {m2mCC("L016"), 1, {M2mClassR16, 0}, 0, 1, 1, false, false},
+        {m2mCC("BGRA"), 1, {M2mClassRGBA8, 0}, 0, 1, 1, false, false},
+        {m2mCC("pf20"), 2, {M2mClassP10Y, M2mClassP10C}, 6, 2, 2, false, true}, {m2mCC("p420"), 2, {M2mClassP10Y, M2mClassP10C}, 6, 2, 2, true, true},
+        {m2mCC("pf22"), 2, {M2mClassP10Y, M2mClassP10C}, 6, 2, 1, false, true}, {m2mCC("p422"), 2, {M2mClassP10Y, M2mClassP10C}, 6, 2, 1, true, true},
+        {m2mCC("pf44"), 2, {M2mClassP10Y, M2mClassP10C}, 6, 1, 1, false, true}, {m2mCC("p444"), 2, {M2mClassP10Y, M2mClassP10C}, 6, 1, 1, true, true},
     };
     for (const M2mFormat &f : table) if (f.fourcc == fourcc) return &f;
     return nullptr;
 }
+/* Bytes a row of `width` elements fills. */
+static inline uint32_t m2mRowBytes(const M2mFormat &f, unsigned plane, uint32_t width)
+{
+    return f.packed ? (width * (plane ? 2 : 1) + 2) / 3 * 4 : width * m2m_shaders[f.cls[plane]].bytesPerElement;
+}
+/* Whether two formats hold the same samples: 10 bit, one range and one subsampling, in 16 bits each or three in a word. */
+static inline bool m2mSameSamples(const M2mFormat &a, const M2mFormat &b)
+{
+    return &a == &b || (a.planes == 2 && b.planes == 2 && a.lowBits && b.lowBits && a.video == b.video && a.subX == b.subX && a.subY == b.subY);
+}
 struct M2mPlane {uint64_t gpu; uint32_t stride, width, height;};   /* width and height in elements */
 struct M2mSurface {uint32_t width, height; M2mPlane plane[2];};
 struct M2mJob {
-    const M2mFormat *format;
+    const M2mFormat *format, *from;  /* of the destination and of the source */
     M2mSurface src, dst;
     uint64_t sx, sy, sw, sh;         /* source rectangle, 16.16 */
     uint32_t dx, dy, dw, dh;
@@ -160,9 +173,14 @@ static inline bool m2mPlan(const M2mJob &j, unsigned plane, M2mBank bank[2], int
     const uint32_t perWord = 4 / bpp;
     k[M2mGridW] = (k[M2mFirstSkip] + w + perWord - 1) / perWord;
     k[M2mLowBits] = f.lowBits;
+    if (f.packed) {
+        const uint32_t comps = plane ? 2 : 1, first = x0 * comps;
+        k[M2mDstWordOff] = first / 3 * 4; k[M2mFirstSkip] = first % 3; k[M2mGridW] = (first % 3 + w * comps + 2) / 3;
+    }
     if (j.fill) {
         uint32_t v = 0;
         if (f.cls[plane] == M2mClassRGBA8) v = (j.fillValue[3] & 255u) | (j.fillValue[2] & 255u) << 8 | (j.fillValue[1] & 255u) << 16 | (j.fillValue[0] & 255u) << 24;
+        else if (f.packed) v = plane ? (j.fillValue[2] & 1023u) | (j.fillValue[3] & 1023u) << 10 : j.fillValue[1] & 1023u;
         else {
             const uint32_t bits = 8 * sh.bytesPerComponent, mask = (1u << bits) - 1, comps = bpp / sh.bytesPerComponent;
             uint32_t e = 0;
@@ -179,10 +197,10 @@ static inline bool m2mPlan(const M2mJob &j, unsigned plane, M2mBank bank[2], int
     k[M2mSrcBase] = uint32_t(s.gpu); k[M2mSrcBase + 1] = uint32_t(s.gpu >> 32); k[M2mSrcStride] = s.stride;
     /* Rotated clockwise, output rows follow the source's X axis and output columns its Y axis from the bottom; flips follow. */
     const bool backX = rot ? j.transform & 1 : j.transform & 2, backY = rot ? !(j.transform & 2) : j.transform & 1;
-    k[M2mFlags] = (backX ? M2mFlagReverseX : 0) | (backY ? M2mFlagReverseY : 0) | (rot ? M2mFlagSwap : 0);
+    k[M2mFlags] = (backX ? M2mFlagReverseX : 0) | (backY ? M2mFlagReverseY : 0) | (rot ? M2mFlagSwap : 0) | (j.from->packed ? M2mFlagPackedSrc : 0);
     /* The same size from a whole source element, without a filter of the client's: the samples as they are. */
     const uint32_t nx = rot ? h : w, ny = rot ? w : h;
-    if (!j.filter && ax.step == 1u << 24 && ay.step == 1u << 24 && !((ax.off | ay.off) & 0xffff) && ax.off >= 0 && ay.off >= 0 &&
+    if (!j.filter && !f.packed && !j.from->packed && ax.step == 1u << 24 && ay.step == 1u << 24 && !((ax.off | ay.off) & 0xffff) && ax.off >= 0 && ay.off >= 0 &&
         uint32_t(ax.off >> 16) == ax.clamp0 && uint32_t(ay.off >> 16) == ay.clamp0 && ax.clamp1 - ax.clamp0 + 1 >= nx && ay.clamp1 - ay.clamp0 + 1 >= ny) {
         k[M2mOffX] = backX ? ax.clamp1 : ax.clamp0; k[M2mOffY] = backY ? ay.clamp1 : ay.clamp0;
         *shader = M2mFilterShaders + (bpp == 1 ? 0 : bpp == 2 ? 1 : 2);
@@ -208,6 +226,7 @@ static inline bool m2mCheck(const M2mJob &j)
     if (!j.dw || !j.dh || j.dw > 16384 || j.dh > 16384 || uint64_t(j.dx) + j.dw > j.dst.width || uint64_t(j.dy) + j.dh > j.dst.height) return false;
     if (j.dx % f.subX || j.dy % f.subY) return false;
     if (j.fill) return true;
+    if (!m2mSameSamples(f, *j.from)) return false;
     if (j.transform > 7 || !j.sw || !j.sh || j.sw > uint64_t(16384) << 16 || j.sh > uint64_t(16384) << 16 ||
         j.sx + j.sw > uint64_t(j.src.width) << 16 || j.sy + j.sh > uint64_t(j.src.height) << 16 || j.sx > uint64_t(16384) << 16 || j.sy > uint64_t(16384) << 16) return false;
     const bool rot = j.transform & 4;

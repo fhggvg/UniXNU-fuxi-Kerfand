@@ -35,10 +35,11 @@ enum {
 enum {
     M2mFlagFill = 1, M2mFlagReverseX = 2, M2mFlagReverseY = 4,   /* source axes read from their far end */
     M2mFlagSwap = 8,                                             /* output rows follow the source's X axis */
-    M2mFlagHalfX = 16, M2mFlagHalfY = 32   /* chroma filtered on the luma grid: 64 table rows, centre parity in bit 5 */
+    M2mFlagHalfX = 16, M2mFlagHalfY = 32,  /* chroma filtered on the luma grid: 64 table rows, centre parity in bit 5 */
+    M2mFlagPackedSrc = 64                  /* the source has three 10 bit samples in a word, the first in the low bits */
 };
-/* m2m_shaders: one filter shader per element class, then one copy shader per element size (1, 2 and 4 bytes). */
-enum {M2mFilterShaders = 5, M2mCopyShaders = 3, M2mShaderCount = M2mFilterShaders + M2mCopyShaders};
+/* m2m_shaders: one filter shader per element class (the last two write three 10 bit samples in a word), then one copy shader per element size (1, 2 and 4 bytes). */
+enum {M2mFilterShaders = 7, M2mCopyShaders = 3, M2mShaderCount = M2mFilterShaders + M2mCopyShaders};
 enum {
     M2mLocalX = 8, M2mLocalY = 8,
     M2mTableRows = 64, M2mTableTaps = 16,   /* int16 coefficients, 4.12 */

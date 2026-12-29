@@ -102,7 +102,7 @@ unsigned gMode, gVideoToolbox;
 const OSMetaClass *gServiceMeta, *gClientMeta;
 
 struct Filter {uint32_t v, h, used; uint32_t c[M2mFilterWords];};
-struct Request {const Transform *t; const M2mFormat *format; OSObject *src, *dst; const uint32_t *filter; IOReturn status; uint32_t us; bool done;};
+struct Request {const Transform *t; const M2mFormat *format, *from; OSObject *src, *dst; const uint32_t *filter; IOReturn status; uint32_t us; bool done;};
 
 uint32_t distance(uint32_t a, uint32_t b) {return a > b ? a - b : b - a;}
 
@@ -344,6 +344,9 @@ OSDictionary *FuxiM2mScaler::capabilities()
         {"IOSurfaceAcceleratorFormatIn2Planes42010", 1}, {"IOSurfaceAcceleratorFormatOut2Planes42010", 1},
         {"IOSurfaceAcceleratorFormatIn2Planes42210", 1}, {"IOSurfaceAcceleratorFormatOut2Planes42210", 1},
         {"IOSurfaceAcceleratorFormatIn2Planes44410", 1}, {"IOSurfaceAcceleratorFormatOut2Planes44410", 1},
+        {"IOSurfaceAcceleratorFormatIn2PlanesPacked42010", 1}, {"IOSurfaceAcceleratorFormatOut2PlanesPacked42010", 1},
+        {"IOSurfaceAcceleratorFormatIn2PlanesPacked42210", 1}, {"IOSurfaceAcceleratorFormatOut2PlanesPacked42210", 1},
+        {"IOSurfaceAcceleratorFormatIn2PlanesPacked44410", 1}, {"IOSurfaceAcceleratorFormatOut2PlanesPacked44410", 1},
         {"IOSurfaceAcceleratorFormatInLumaOnlyL008", 1}, {"IOSurfaceAcceleratorFormatOutLumaOnlyL008", 1},
         {"IOSurfaceAcceleratorFormatInLumaOnlyL016", 1}, {"IOSurfaceAcceleratorFormatOutLumaOnlyL016", 1},
     };
@@ -473,8 +476,7 @@ bool FuxiM2mScaler::describe(OSObject *surface, const M2mFormat &f, uint64_t byt
     for (uint32_t p = 0; p < f.planes; ++p) {
         const uint64_t offset = planar ? fuxi_surface_plane_offset(surface, p) : 0, stride = planar ? fuxi_surface_plane_stride(surface, p) : native_legacy_surface_stride(surface);
         const uint64_t pw = planar ? fuxi_surface_plane_width(surface, p) : w, ph = planar ? fuxi_surface_plane_height(surface, p) : h;
-        const uint64_t bpp = m2m_shaders[f.cls[p]].bytesPerElement;
-        if (!pw || !ph || pw > 16384 || ph > 16384 || pw * bpp > stride || stride > 0x40000 || ((offset | stride) & 3) || offset > bytes || stride * ph > bytes - offset) return false;
+        if (!pw || !ph || pw > 16384 || ph > 16384 || m2mRowBytes(f, p, uint32_t(pw)) > stride || stride > 0x40000 || ((offset | stride) & 3) || offset > bytes || stride * ph > bytes - offset) return false;
         out->plane[p] = {gpu + offset, uint32_t(stride), uint32_t(pw), uint32_t(ph)};
     }
     return true;
@@ -483,7 +485,7 @@ IOReturn FuxiM2mScaler::perform(Request &r)
 {
     const Transform &t = *r.t;
     M2mJob j{};
-    j.format = r.format;
+    j.format = r.format; j.from = r.from;
     j.sx = t.sx; j.sy = t.sy; j.sw = t.sw; j.sh = t.sh; j.dx = t.dx; j.dy = t.dy; j.dw = t.dw; j.dh = t.dh;
     j.transform = uint32_t(t.flags & kTransformBits);
     j.fill = t.flags & kWriteOnly;
@@ -491,7 +493,7 @@ IOReturn FuxiM2mScaler::perform(Request &r)
     j.filter = r.filter;
     IOMemoryDescriptor *src = j.fill ? nullptr : native_legacy_surface_descriptor(r.src), *dst = native_legacy_surface_descriptor(r.dst);
     if ((!j.fill && !src) || !dst) return kIOReturnBadArgument;
-    if ((src && !describe(r.src, *j.format, src->getLength(), 0, &j.src)) || !describe(r.dst, *j.format, dst->getLength(), 0, &j.dst) || !m2mCheck(j)) return kIOReturnUnsupported;
+    if ((src && !describe(r.src, *j.from, src->getLength(), 0, &j.src)) || !describe(r.dst, *j.format, dst->getLength(), 0, &j.dst) || !m2mCheck(j)) return kIOReturnUnsupported;
     IOReturn s = gpu_.open();
     if (s) return s;
     Gpu::Import from{}, to{};
@@ -604,9 +606,9 @@ IOReturn FuxiM2mClient::transform(const Transform &t)
     OSObject *dst = native_legacy_surface_lookup(root, t.dst, task_), *src = fill || !dst ? nullptr : native_legacy_surface_lookup(root, t.src, task_);
     IOReturn s = dst && (fill || src) ? kIOReturnSuccess : kIOReturnBadArgument;
     const uint32_t cc = dst ? native_legacy_surface_format(dst) : 0;
-    const M2mFormat *format = m2mFormat(cc);
-    if (!s && (!format || (src && native_legacy_surface_format(src) != cc))) s = kIOReturnUnsupported;
-    Request r{&t, format, src, dst, nullptr, kIOReturnSuccess, 0, false};
+    const M2mFormat *format = m2mFormat(cc), *from = src ? m2mFormat(native_legacy_surface_format(src)) : format;
+    if (!s && (!format || !from || !m2mSameSamples(*format, *from))) s = kIOReturnUnsupported;
+    Request r{&t, format, from, src, dst, nullptr, kIOReturnSuccess, 0, false};
     uint32_t *filter = nullptr;
     if (!s && !fill && (t.flags & kCustomFilter)) {
         filter = IONewData(uint32_t, M2mFilterWords);
