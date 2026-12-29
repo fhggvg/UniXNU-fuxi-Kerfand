@@ -445,6 +445,28 @@ jobs:
           fi
           scripts/package.sh "${args[@]}"
 
+      # Members of the staff group copy the image from here over SSH while the run still uploads it. The directory name is
+      # the run ID; the file appears under its name once it is complete. The four newest runs stay.
+      - name: boot image for direct copies (self-hosted)
+        if: runner.environment == 'self-hosted'
+        env:
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          images=/Users/Shared/unixnu-images
+          mkdir -p "$images/$GITHUB_RUN_ID"
+          chgrp staff "$images" "$images/$GITHUB_RUN_ID"
+          chmod 750 "$images" "$images/$GITHUB_RUN_ID"
+          for f in "$WORK_DIR"/boot/boot*.img; do
+            t="$images/$GITHUB_RUN_ID/.$(basename "$f")"
+            cp "$f" "$t"
+            chgrp staff "$t"
+            chmod 640 "$t"
+            mv "$t" "$images/$GITHUB_RUN_ID/$(basename "$f")"
+          done
+          ls -1 "$images" | grep -E '^[0-9]+$' | sort -rn | tail -n +5 | while read -r old; do
+            rm -rf "${images:?}/${old:?}"
+          done
+
       - name: build sparse userdata root image
         if: inputs.root_image
         working-directory: device
