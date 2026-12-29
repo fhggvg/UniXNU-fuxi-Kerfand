@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* M2M scaler compute shader, built as NIR and compiled by Mesa's ir3 for the A740. One invocation writes one 32-bit word of the
  * destination plane. The filter arithmetic is the one measured on Apple's M2M scaler (reports/m2m-scaler.md):
- *   k = floor(p * 32 + 0.5), centre = (k + 16) >> 5, phase = k & 31, out = sum V[phase][i] * sum H[phase][j] * src, rounded once.
+ *   k = floor(p * 32 + 0.5) with p in 20 fraction bits, centre = (k + 16) >> 5, phase = k & 31, out = sum V[phase][i] * sum H[phase][j] * src, rounded once.
  * All memory is read and written by GPU address (ldg/stg): there are no descriptors. */
 #pragma once
 #include "compiler/nir/nir.h"
@@ -69,13 +69,14 @@ static nir_def *pick(Gen &g, nir_def *const v[2], nir_def *n)
     for (unsigned c = 0; c < 4; ++c) q[c] = nir_bcsel(b, hi, nir_channel(b, v[1], c), nir_channel(b, v[0], c));
     return nir_bcsel(b, two, nir_bcsel(b, one, q[3], q[2]), nir_bcsel(b, one, q[1], q[0]));
 }
-/* Position of output index n on one axis: centre element and table row. */
+/* Position of output index n on one axis: centre element and table row. In integers, as the scaler's: a float has no room for the phase of a
+ * position in the thousands. */
 static void locate(Gen &g, nir_def *n, unsigned step, unsigned off, unsigned halfFlag, nir_def **centre, nir_def **row)
 {
     nir_builder *b = g.b;
-    nir_def *p = nir_fadd(b, nir_fmul(b, nir_u2f32(b, n), nir_fmul_imm(b, nir_u2f32(b, g.u(step)), 1.0 / 16777216.0)),
-                          nir_fmul_imm(b, nir_i2f32(b, g.u(off)), 1.0 / 65536.0));
-    nir_def *k = nir_f2i32(b, nir_ffloor(b, nir_fadd_imm(b, nir_fmul_imm(b, p, 32.0), 0.5)));
+    nir_def *s = g.u(step), *low = nir_iand_imm(b, nir_ushr_imm(b, g.u(M2mFillWord), off == M2mOffX ? 0 : 16), 0x7fff);
+    nir_def *k = nir_iadd(b, nir_iadd(b, g.u(off), nir_imul(b, n, nir_ushr_imm(b, s, 15))),
+                          nir_ushr_imm(b, nir_iadd(b, nir_imul(b, n, nir_iand_imm(b, s, 0x7fff)), low), 15));
     nir_def *c = nir_ishr_imm(b, nir_iadd_imm(b, k, 16), 5), *r = nir_iand_imm(b, k, 31);
     nir_def *hr = nir_test_mask(b, g.u(M2mFlags), halfFlag);
     *row = nir_bcsel(b, hr, nir_iadd(b, r, nir_ishl_imm(b, nir_iand_imm(b, c, 1), 5)), r);

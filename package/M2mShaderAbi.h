@@ -13,9 +13,9 @@ enum {
     M2mDstH = 9,
     M2mDstY = 10,
     M2mFirstSkip = 11,    /* elements of the first word left of the rectangle */
-    M2mStepX = 12,        /* source elements per output element, 8.24 */
+    M2mStepX = 12,        /* source elements per output element, 12.20 */
     M2mStepY = 13,
-    M2mOffX = 14,         /* source position of output element 0, signed 16.16 */
+    M2mOffX = 14,         /* source position of output element 0 in whole phases (1/32); the 15 bits below them are in M2mFillWord, X then Y */
     M2mOffY = 15,
     M2mClampX0 = 16,      /* first and last source element that may be read */
     M2mClampX1 = 17,

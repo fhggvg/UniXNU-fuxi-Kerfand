@@ -111,7 +111,7 @@ static inline void m2mReverse(int32_t *first, uint32_t count, int16_t (*rows)[M2
     *first = -(*first + int32_t(count) - 1);
     for (uint32_t r = 0; r < M2mTableRows; ++r) for (uint32_t a = 0, b = count - 1; a < b; ++a, --b) {const int16_t t = rows[r][a]; rows[r][a] = rows[r][b]; rows[r][b] = t;}
 }
-struct M2mAxis {uint32_t step, clamp0, clamp1, taps; int32_t off, first; bool half;};
+struct M2mAxis {uint32_t step, clamp0, clamp1, taps; int32_t first; int64_t off; bool half;};      /* step, off: 20 fraction bits */
 /* Drops the leading and trailing taps that are zero in every phase the axis uses. */
 static inline void m2mTrim(M2mBank *b, uint32_t phases)
 {
@@ -125,16 +125,16 @@ static inline void m2mTrim(M2mBank *b, uint32_t phases)
  * limit: elements of the source plane on this axis. */
 static inline bool m2mAxis(uint32_t n, uint64_t off, uint64_t len, uint32_t sub, uint32_t limit, M2mAxis *a)
 {
-    const uint64_t step = (len << 8) / n;                    /* 8.24 */
+    const uint64_t step = (len << 4) / n;                    /* the scaler keeps 20 fraction bits */
     const bool reduce = len > uint64_t(n) << 16;
     a->half = sub == 2 && len != uint64_t(n) << 16;
     const uint64_t s = a->half ? step * 2 : step;
-    if (!s || s >> 32) return false;
+    if (!s || s >> 24) return false;
     a->step = uint32_t(s);
-    int64_t at = int64_t(off);
-    if (sub == 2) at = a->half ? int64_t(off & ~uint64_t(0x1ffff)) + int64_t(off & 0xffff) / 2 : at / 2;
-    if (!reduce) at += (int64_t(step >> 8) - 65536) / (sub == 2 ? 4 : 2);
-    a->off = int32_t(at);
+    int64_t at = int64_t(off) << 4;
+    if (sub == 2) at = a->half ? (int64_t(off & ~uint64_t(0x1ffff)) << 4) + int64_t(off & 0xffff) * 8 : at / 2;
+    if (!reduce) at += (int64_t(step) - 1048576) >> (sub == 2 ? 2 : 1);
+    a->off = at;
     const uint32_t first = uint32_t(off >> 16), last = first + uint32_t((len + 65535) >> 16);   /* luma elements, end exclusive */
     a->clamp0 = first / sub;
     a->clamp1 = (last + sub - 1) / sub - 1;
@@ -145,7 +145,7 @@ static inline bool m2mAxis(uint32_t n, uint64_t off, uint64_t len, uint32_t sub,
 /* The axis's coefficient rows. A whole step keeps every output element in one phase, and only that phase's taps count. */
 static inline bool m2mTaps(M2mAxis *a, M2mBank *bank, int16_t (*rows)[M2mTableTaps])
 {
-    m2mTrim(bank, a->step & 0xffffff ? ~0u : 1u << (((int64_t(a->off) + 1024) >> 11) & 31));
+    m2mTrim(bank, a->step & 0xfffff ? ~0u : 1u << (((a->off + 16384) >> 15) & 31));
     if (a->half) m2mHalfBank(*bank, &a->first, &a->taps, rows);
     else {
         a->first = bank->first; a->taps = bank->count;
@@ -200,8 +200,8 @@ static inline bool m2mPlan(const M2mJob &j, unsigned plane, M2mBank bank[2], int
     k[M2mFlags] = (backX ? M2mFlagReverseX : 0) | (backY ? M2mFlagReverseY : 0) | (rot ? M2mFlagSwap : 0) | (j.from->packed ? M2mFlagPackedSrc : 0);
     /* The same size from a whole source element, without a filter of the client's: the samples as they are. */
     const uint32_t nx = rot ? h : w, ny = rot ? w : h;
-    if (!j.filter && !f.packed && !j.from->packed && ax.step == 1u << 24 && ay.step == 1u << 24 && !((ax.off | ay.off) & 0xffff) && ax.off >= 0 && ay.off >= 0 &&
-        uint32_t(ax.off >> 16) == ax.clamp0 && uint32_t(ay.off >> 16) == ay.clamp0 && ax.clamp1 - ax.clamp0 + 1 >= nx && ay.clamp1 - ay.clamp0 + 1 >= ny) {
+    if (!j.filter && !f.packed && !j.from->packed && ax.step == 1u << 20 && ay.step == 1u << 20 && !((ax.off | ay.off) & 0xfffff) && ax.off >= 0 && ay.off >= 0 &&
+        uint32_t(ax.off >> 20) == ax.clamp0 && uint32_t(ay.off >> 20) == ay.clamp0 && ax.clamp1 - ax.clamp0 + 1 >= nx && ay.clamp1 - ay.clamp0 + 1 >= ny) {
         k[M2mOffX] = backX ? ax.clamp1 : ax.clamp0; k[M2mOffY] = backY ? ay.clamp1 : ay.clamp0;
         *shader = M2mFilterShaders + (bpp == 1 ? 0 : bpp == 2 ? 1 : 2);
         const uint32_t low = (1u << f.lowBits) - 1;
@@ -213,7 +213,8 @@ static inline bool m2mPlan(const M2mJob &j, unsigned plane, M2mBank bank[2], int
     if (backX) m2mReverse(&ax.first, ax.taps, table);
     if (backY) m2mReverse(&ay.first, ay.taps, table + M2mTableRows);
     k[M2mFlags] |= (ax.half ? M2mFlagHalfX : 0) | (ay.half ? M2mFlagHalfY : 0);
-    k[M2mStepX] = ax.step; k[M2mStepY] = ay.step; k[M2mOffX] = uint32_t(ax.off); k[M2mOffY] = uint32_t(ay.off);
+    k[M2mStepX] = ax.step; k[M2mStepY] = ay.step; k[M2mOffX] = uint32_t((ax.off + 16384) >> 15); k[M2mOffY] = uint32_t((ay.off + 16384) >> 15);
+    k[M2mFillWord] = uint32_t((ax.off + 16384) & 0x7fff) | uint32_t((ay.off + 16384) & 0x7fff) << 16;
     k[M2mClampX0] = ax.clamp0; k[M2mClampX1] = ax.clamp1; k[M2mClampY0] = ay.clamp0; k[M2mClampY1] = ay.clamp1;
     k[M2mFirstTapX] = uint32_t(ax.first); k[M2mTapsX] = ax.taps; k[M2mFirstTapY] = uint32_t(ay.first); k[M2mTapsY] = ay.taps;
     k[M2mCoefBase] = uint32_t(coef); k[M2mCoefBase + 1] = uint32_t(coef >> 32);
