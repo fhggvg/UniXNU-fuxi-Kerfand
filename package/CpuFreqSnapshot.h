@@ -25,9 +25,6 @@ enum {
     SHENG_CPUFREQ_HID_NONE = 0u,
     SHENG_CPUFREQ_HID_GENTLE = 1u,
     SHENG_CPUFREQ_HID_FULL = 2u,
-    SHENG_CPUFREQ_L3_MIN = 0u,
-    SHENG_CPUFREQ_L3_ADAPTIVE = 1u,
-    SHENG_CPUFREQ_L3_MAX = 2u,
     SHENG_CPUFREQ_LPM_D1_MAX_KHZ = 1600000u,
     SHENG_CPUFREQ_LPM_D2_MAX_KHZ = 1800000u,
     SHENG_CPUFREQ_PANEL_OFF_D1_MAX_KHZ = 1400000u,
@@ -50,8 +47,6 @@ typedef struct {
     uint8_t  allow_framing;      /* 0 = suppress frame floors, 1 = apply frame_pct[d] */
     uint8_t  allow_quiet_floor;  /* 0 = suppress P-domain 50% quiet floor, 1 = keep */
     uint8_t  frame_pct[3];       /* effective frame floor percentage for d0, d1, d2 */
-    uint8_t  l3_mode;            /* SHENG_CPUFREQ_L3_MIN / ADAPTIVE / MAX */
-    uint8_t  mem_bcm_max_tier;   /* 0 = Tier 0, 1 = Tier 1 (no ACV), 2 = Tier 2 + ACV */
     uint8_t  sched_low_power;    /* 1 = bias AMP P-cluster scheduler toward A710 before waking X3 */
     uint16_t poll_active_ms;     /* governor active window in ms */
     uint16_t poll_idle_ms;       /* governor idle window in ms */
@@ -143,40 +138,6 @@ static inline int sheng_cpufreq_use_p_quiet_floor(
     return (framing || boost || has_gpu_render || domain_busy_pm >= 150ull) ? 1 : 0;
 }
 
-/* Wave B1 DDR mem_bcm desktop debounce: preserves instant tier=2 + 960 ms hold during gaming/framing,
- * while requiring 2 consecutive heavy windows (>= 32 ms) to enter tier=2 on non-framing bright desktop
- * and shortening desktop release hold from 960 ms to 240 ms. */
-static inline uint32_t sheng_mem_bcm_want_tier_ex(
-    uint8_t *hi_streak,
-    uint32_t bright_save,
-    int framing,
-    int has_gpu_render,
-    uint64_t busy1,
-    uint64_t busy2,
-    uint32_t sum_busy_pm,
-    uint64_t *down_hold_ns_out)
-{
-    const bool game = (framing != 0) || (has_gpu_render != 0);
-    if (down_hold_ns_out) {
-        *down_hold_ns_out = (!game && bright_save) ? 240000000ull : 960000000ull;
-    }
-    const bool high = (busy2 >= 700ull) || (busy1 >= 700ull) || (sum_busy_pm >= 2400u);
-    const bool mid = (busy2 >= 500ull) || (busy1 >= 500ull) || (sum_busy_pm >= 1200u);
-    if (game || !bright_save) {
-        if (hi_streak) *hi_streak = high ? 2u : 0u;
-        if (framing || high) return 2u;
-        return mid ? 1u : 0u;
-    }
-    if (high) {
-        uint8_t s = hi_streak ? *hi_streak : 0u;
-        if (s < 4u) ++s;
-        if (hi_streak) *hi_streak = s;
-        return s >= 2u ? 2u : 1u;
-    }
-    if (hi_streak) *hi_streak = 0u;
-    return mid ? 1u : 0u;
-}
-
 static inline sheng_cpufreq_policy sheng_cpufreq_compute_policy_ex(
     uint32_t power_mode,
     uint32_t panel_off,
@@ -198,8 +159,6 @@ static inline sheng_cpufreq_policy sheng_cpufreq_compute_policy_ex(
     p.frame_pct[0] = (uint8_t)(base_frame_e > 100u ? 100u : base_frame_e);
     p.frame_pct[1] = (uint8_t)(base_frame_p > 100u ? 100u : base_frame_p);
     p.frame_pct[2] = (uint8_t)(base_frame_prime > 100u ? 100u : base_frame_prime);
-    p.l3_mode = SHENG_CPUFREQ_L3_MAX;
-    p.mem_bcm_max_tier = 2u;
     p.sched_low_power = 0u;
     p.poll_active_ms = 8u;
     p.poll_idle_ms = 16u;
@@ -212,8 +171,6 @@ static inline sheng_cpufreq_policy sheng_cpufreq_compute_policy_ex(
         p.frame_pct[0] = sheng_cpufreq_u8_min(p.frame_pct[0], 50u);
         p.frame_pct[1] = sheng_cpufreq_u8_min(p.frame_pct[1], 55u);
         p.frame_pct[2] = sheng_cpufreq_u8_min(p.frame_pct[2], 60u);
-        p.l3_mode = SHENG_CPUFREQ_L3_ADAPTIVE;
-        p.mem_bcm_max_tier = 1u;
         p.sched_low_power = 1u;
     }
 
@@ -225,13 +182,9 @@ static inline sheng_cpufreq_policy sheng_cpufreq_compute_policy_ex(
         if (panel_off_save) {
             p.max_khz[1] = sheng_cpufreq_u32_cap(p.max_khz[1], SHENG_CPUFREQ_PANEL_OFF_D1_MAX_KHZ);
             p.max_khz[2] = sheng_cpufreq_u32_cap(p.max_khz[2], SHENG_CPUFREQ_PANEL_OFF_D2_MAX_KHZ);
-            p.l3_mode = SHENG_CPUFREQ_L3_MIN;
-            p.mem_bcm_max_tier = 0u;
             p.poll_active_ms = 64u;
             p.poll_idle_ms = 200u;
         } else {
-            p.l3_mode = sheng_cpufreq_u8_min(p.l3_mode, SHENG_CPUFREQ_L3_ADAPTIVE);
-            p.mem_bcm_max_tier = sheng_cpufreq_u8_min(p.mem_bcm_max_tier, 1u);
             p.poll_active_ms = 32u;
             p.poll_idle_ms = 50u;
         }
@@ -239,8 +192,6 @@ static inline sheng_cpufreq_policy sheng_cpufreq_compute_policy_ex(
 
     if (thermal_level >= 1u) {
         p.allow_turbo = 0u;
-        p.l3_mode = sheng_cpufreq_u8_min(p.l3_mode, SHENG_CPUFREQ_L3_ADAPTIVE);
-        p.mem_bcm_max_tier = sheng_cpufreq_u8_min(p.mem_bcm_max_tier, 1u);
         if (thermal_level == 1u) {
             p.thermal_pct = 85u;
         } else if (thermal_level == 2u) {
@@ -251,15 +202,11 @@ static inline sheng_cpufreq_policy sheng_cpufreq_compute_policy_ex(
             p.hid_boost_mode = SHENG_CPUFREQ_HID_NONE;
             p.allow_framing = 0u;
             p.allow_quiet_floor = 0u;
-            p.l3_mode = SHENG_CPUFREQ_L3_MIN;
-            p.mem_bcm_max_tier = 0u;
         } else {
             p.thermal_pct = 40u;
             p.hid_boost_mode = SHENG_CPUFREQ_HID_NONE;
             p.allow_framing = 0u;
             p.allow_quiet_floor = 0u;
-            p.l3_mode = SHENG_CPUFREQ_L3_MIN;
-            p.mem_bcm_max_tier = 0u;
         }
     }
 
@@ -319,94 +266,6 @@ static inline unsigned sheng_cpufreq_effective_max_index(
         if (khz[i] <= cap) best = i;
     }
     return best;
-}
-
-/* Target L3 LUT index for the active policy and cluster load. */
-static inline unsigned sheng_cpufreq_l3_target_index(
-    unsigned l3_count,
-    uint8_t l3_mode,
-    uint32_t max_busy_pm,
-    int framing)
-{
-    if (!l3_count) return 0u;
-    const unsigned top = l3_count - 1u;
-    if (l3_mode >= SHENG_CPUFREQ_L3_MAX) return top;
-    if (l3_mode == SHENG_CPUFREQ_L3_MIN) return 0u;
-    if (max_busy_pm >= 700u) return (top * 2u) / 3u;
-    if (max_busy_pm >= 350u || framing) return top / 2u;
-    return 0u;
-}
-
-/* Extended L3 target with bright-screen idle scaling (cpufreq-idle-l3-save=1):
- * holds top L3 during HID boost, framing, active GPU load (>= 50 pm), heavy CPU load (>= 500 pm),
- * or before the 200 ms idle quiet hold completes; steps down on truly quiet bright desktops while
- * allowing single-window peripheral SPI bursts (300..499 pm, gated by sheng_cpufreq_l3_idle_step). */
-static inline unsigned sheng_cpufreq_l3_target_index_ex(
-    unsigned l3_count,
-    uint8_t l3_mode,
-    uint32_t max_busy_pm,
-    int framing,
-    int boost,
-    uint32_t gpu_busy_pm,
-    int idle_l3_save,
-    int idle_quiet)
-{
-    if (!l3_count) return 0u;
-    const unsigned top = l3_count - 1u;
-    if (l3_mode < SHENG_CPUFREQ_L3_MAX) {
-        return sheng_cpufreq_l3_target_index(l3_count, l3_mode, max_busy_pm, framing);
-    }
-    if (!idle_l3_save || !idle_quiet || boost || framing ||
-        gpu_busy_pm >= 50u || max_busy_pm >= 500u) {
-        return top;
-    }
-    if (max_busy_pm < 150u && gpu_busy_pm < 30u) return 0u;
-    return top / 3u;
-}
-
-typedef struct {
-    uint64_t quiet_ns;
-    uint8_t  burst_count;
-} sheng_cpufreq_l3_idle_state;
-
-/* 2-window SPI-burst filter for bright-screen L3 idle quiet tracking:
- * immediate reset on panel_off, non-AUTO mode, HID boost, framing, active GPU render,
- * gpu_busy_pm >= 50, max_busy_pm >= 500, or sum_busy_pm >= 600.
- * Tolerates a single-window peripheral SPI burst (300 <= max_busy_pm < 500 && sum_busy_pm < 600)
- * without resetting quiet_ns; 2 consecutive burst windows reset quiet_ns to 0. */
-static inline int sheng_cpufreq_l3_idle_step(
-    sheng_cpufreq_l3_idle_state *st,
-    uint64_t dt_ns,
-    uint32_t panel_off,
-    uint32_t power_mode,
-    int boost,
-    int framing,
-    int has_gpu_render,
-    uint32_t gpu_busy_pm,
-    uint32_t max_busy_pm,
-    uint32_t sum_busy_pm)
-{
-    if (!st) return 0;
-    if (panel_off || power_mode != SHENG_CPUFREQ_PM_AUTO || boost || framing ||
-        has_gpu_render || gpu_busy_pm >= 50u || max_busy_pm >= 500u || sum_busy_pm >= 600u) {
-        st->quiet_ns = 0ull;
-        st->burst_count = 0u;
-        return 0;
-    }
-    if (max_busy_pm >= 300u) {
-        if (st->burst_count == 0u) {
-            st->burst_count = 1u;
-            return st->quiet_ns >= 200000000ull ? 1 : 0;
-        }
-        st->quiet_ns = 0ull;
-        st->burst_count = 0u;
-        return 0;
-    }
-    st->burst_count = 0u;
-    if (st->quiet_ns < 200000000ull) {
-        st->quiet_ns += dt_ns;
-    }
-    return st->quiet_ns >= 200000000ull ? 1 : 0;
 }
 
 /* Desired scheduler recommended-core mask during panel_off=1 (1.0 s debounce, instant 0 ms restore on wake). */

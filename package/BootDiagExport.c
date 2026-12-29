@@ -7,6 +7,8 @@
 #include <kern/clock.h>
 #include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
+#include <IOKit/IOLib.h>
+#include "FuxiIcc.h"
 
 #define BDE_DC __attribute__((section("__DATA_CONST,__const")))
 
@@ -177,6 +179,41 @@ SYSCTL_PROC(_kern, OID_AUTO, monotoniclock_offset_usecs,
             CTLTYPE_QUAD | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_KERN | CTLFLAG_LOCKED,
             NULL, 0, fuxi_sysctl_monotoniclock_offset_usecs, "Q",
             d_monotoniclock_offset_usecs);
+
+static int unixnu_icc SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    enum {kTextBytes = 8192};
+    if (!&fuxi_icc_text) return ENOTSUP;
+    if (!req->oldptr) {
+        req->oldidx = kTextBytes;
+        return 0;
+    }
+    char *text = (char *)IOMallocData(kTextBytes);
+    if (!text) return ENOMEM;
+    const size_t bytes = fuxi_icc_text(text, kTextBytes);
+    const int error = bytes ? SYSCTL_OUT(req, text, bytes) : ENXIO;
+    IOFreeData(text, kTextBytes);
+    return error;
+}
+
+static const char d_icc[] BDE_DC = "Bus bandwidth clients and the votes of the bus clock managers";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_icc, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_icc, "A", d_icc);
+
+extern size_t fuxi_mm_rail_text(char *out, size_t capacity) __attribute__((weak_import));
+static int unixnu_mm SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    char text[320];
+    if (!&fuxi_mm_rail_text) return ENOTSUP;
+    if (!req->oldptr) {
+        req->oldidx = sizeof(text);
+        return 0;
+    }
+    const size_t bytes = fuxi_mm_rail_text(text, sizeof(text));
+    return bytes ? SYSCTL_OUT(req, text, bytes) : ENXIO;
+}
+
+static const char d_mm[] BDE_DC = "Multimedia rails, display core clock and display auto refresh";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_mm, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_mm, "A", d_mm);
 
 // Root-only bootloader reset control backed by BootReset.c (SM8550 PMK8550 SDAM48=0x02 + PSCI SYSTEM_RESET).
 // Write 1 to mark SDAM48 and immediately reset into fastboot; write 2 to mark SDAM48 only.
