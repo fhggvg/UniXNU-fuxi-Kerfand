@@ -89,7 +89,7 @@ extern "C" volatile uint32_t native_cpufreq_gov[9] __attribute__((weak_import));
 extern "C" unsigned sheng_thermal_row(unsigned index, char *row, unsigned size) __attribute__((weak_import));
 extern "C" volatile uint32_t sheng_thermal_pressure_level __attribute__((weak_import));
 extern "C" volatile int32_t native_thermal_level_state __attribute__((weak_import));
-extern "C" volatile int32_t native_charge_thermal_stats[16] __attribute__((weak_import));
+extern "C" volatile int32_t native_charge_thermal_stats[18] __attribute__((weak_import));
 extern "C" volatile int32_t native_charger_stats[16] __attribute__((weak_import));
 extern "C" volatile uint32_t armcpu_cpu_init_completed __attribute__((weak_import));
 extern "C" volatile int32_t armcpu_psci[4] __attribute__((weak_import));
@@ -827,13 +827,13 @@ static void fuxiStallDiagThread(void *, wait_result_t) {
             if (&sheng_thermal_row) {
                 char tbuf[192];
                 if (sheng_thermal_row(0u, tbuf, (unsigned)sizeof tbuf) > 0u) {
-                    printf("[fuxi-snap-therm t=%us] %s | lvl=%u(st=%d) vskin=%d fcc=%d/%d usb=%dmV/%dmA\n",
+                    printf("[fuxi-snap-therm t=%us] %s | lvl=%u(st=%d) vskin=%d chglvl=%d/%d usb=%dmV/%dmA\n",
                            sec, tbuf,
                            &sheng_thermal_pressure_level ? sheng_thermal_pressure_level : 0u,
                            &native_thermal_level_state ? (int)native_thermal_level_state : -1,
                            &native_charge_thermal_stats ? (int)native_charge_thermal_stats[1] : -1,
+                           &native_charge_thermal_stats ? (int)native_charge_thermal_stats[7] : -1,
                            &native_charge_thermal_stats ? (int)native_charge_thermal_stats[8] : -1,
-                           &native_charge_thermal_stats ? (int)native_charge_thermal_stats[9] : -1,
                            &native_charger_stats ? (int)native_charger_stats[6] : -1,
                            &native_charger_stats ? (int)native_charger_stats[7] : -1);
                 }

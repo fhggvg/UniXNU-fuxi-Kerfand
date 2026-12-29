@@ -303,6 +303,41 @@ static const char d_fuxi_gyro[] BDE_DC = "Gyro stream, requests, camera window r
 SYSCTL_PROC(_hw, OID_AUTO, fuxi_gyro,
             CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
             unixnu_fuxi_gyro, "A", d_fuxi_gyro);
+// Battery, charger DSP and adapter session as ShengBattery.cpp last read them; the read itself touches no hardware.
+extern volatile int32_t native_battery_stats[16] __attribute__((weak_import));
+extern volatile int32_t native_charger_stats[16] __attribute__((weak_import));
+extern volatile int32_t native_charger_auth_stats[32] __attribute__((weak_import));
+extern volatile int32_t native_charge_thermal_stats[18] __attribute__((weak_import));
+static int unixnu_charger_diag SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&native_battery_stats || !&native_charger_stats || !&native_charger_auth_stats || !&native_charge_thermal_stats)
+        return ENOTSUP;
+    const volatile int32_t *b = native_battery_stats, *c = native_charger_stats,
+                           *a = native_charger_auth_stats, *t = native_charge_thermal_stats;
+    char text[1280];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wformat-nonliteral"
+    static const char kFormat[] BDE_DC =
+        "battery: pct=%d mv=%d ma=%d temp=%d flags=%x full=%d design=%d cycles=%d\n"
+        "charger: online=%d type=%d adapter=%d real=%d icl=%d max=%d mv=%d ma=%d status=%d chgtype=%d level=%d fcc=%d watts=%d auth=%x\n"
+        "session: state=%d attach=%d result=%d last=%d gauge=%d adapter=%d pending=%x reads=%d writes=%d errors=%d timeouts=%d retries=%d host=%d valid=%x\n"
+        "adapter: svid=%x pdo2=%08x id=%08x apdo=%d watts=%d fast=%d pps_ptf=%d version=%x mv=%d temp=%d pd_state=%d uvdm=%d verify=%d\n"
+        "pump: ok=%d ibus=%d vbus=%d vbat=%d fg_fast=%d\n"
+        "thermal: flags=%x shell=%d quiet=%d cpu=%d pa0=%d chg0=%d usb=%d level=%d/%d wireless=%d/%d sets=%d res=%d/%d faults=%d ticks=%d\n";
+    const int n = snprintf(text, sizeof text, kFormat,
+        b[1], b[2], b[3], b[4], b[5], b[11], b[12], b[13],
+        c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], c[11], c[12], c[13],
+        a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13],
+        a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[26], a[27], a[28], a[29], a[30], a[31],
+        a[21], a[22], a[23], a[24], a[25],
+        t[0], t[1], t[2], t[16], t[17], t[5], t[6], t[7], t[8], t[9], t[10], t[11], t[12], t[13], t[14], t[15]);
+#pragma clang diagnostic pop
+    if (n < 0) return EINVAL;
+    return SYSCTL_OUT(req, text, strlen(text) + 1);
+}
+static const char d_charger_diag[] BDE_DC = "Read-only battery, charger and adapter session state";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_charger_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_charger_diag, "A", d_charger_diag);
 
 /* TMP_CAMDBG: temporary live camera MMIO/bisect debug sysctl (removed after bring-up) */
 static int unixnu_fuxi_cam_dbg SYSCTL_HANDLER_ARGS {
