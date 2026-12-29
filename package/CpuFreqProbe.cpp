@@ -22,8 +22,8 @@
 // temperature (FuxiCpuDcvs.h has the values and where they are from). GPU submits (NativeAdreno's submit count) at most 64 ms
 // apart count as frames for 300 ms, in place of the stock related thread group. The XNU CPU numbers follow the DTS cpu order: cpus
 // 0-2 are the A510 cores (domain 0, the E cluster), cpus 3-6 the A715/A710 cores (domain 1), cpu 7 the X3 (domain 2).
-// `cpufreq-min=<MHz>` raises every domain's minimum, `cpufreq-boost=1` adds the one-core boost frequency, `cpufreq-skin=0` turns the
-// case temperature limits off, `cpufreq-mem-bcm=0` the LLCC and DDR votes.
+// `cpufreq-min=<MHz>` raises every domain's minimum, `cpufreq-boost=1` adds the one-core boost frequency, `cpufreq-skin=1` applies the
+// stock limits by case temperature, `cpufreq-mem-bcm=0` turns the LLCC and DDR votes off.
 // Throttle count: in a window where a domain's busiest CPU was at least half busy, its domain state (the frequency the hardware
 // runs, which also drops while the whole cluster idles) under 80 % of the vote counts as a throttled window, with the lowest seen.
 // Ramp count: over the last 10 s, per domain, the windows whose busiest CPU was at least 90 % busy (such a cluster is rarely all
@@ -1005,7 +1005,7 @@ extern "C" int sheng_cpufreq_bright_save_control(int set, int value) {
 }
 
 extern "C" void sheng_cpufreq_probe(void) {
-    unsigned mode = 0, capMHz = 0, minMHz = 0, boostEn = 0, memBcmEn = 1, skinLimit = 1, brightSave = 1;
+    unsigned mode = 0, capMHz = 0, minMHz = 0, boostEn = 0, memBcmEn = 1, skinLimit = 0, brightSave = 1;
     PE_parse_boot_argn("cpufreq", &mode, sizeof(mode));
     PE_parse_boot_argn("cpufreq-cap", &capMHz, sizeof(capMHz));
     PE_parse_boot_argn("cpufreq-min", &minMHz, sizeof(minMHz));

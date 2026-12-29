@@ -60,6 +60,8 @@ static const char lite_jobs[] __attribute__((section("__DATA_CONST,__const"))) =
 // stay gated to XNU_TARGET_OS_OSX; armcpu-edge=1 and armcpu-psci-idle=2 (the stock kernel's idle selection,
 // ArmCpuPsciIdle.h) are enabled on iOS 27 independently of platform-sleep to restore E/P cluster scheduling and
 // core power-down.
+// disable-jobs: siriactionsd starts the Shortcuts index (BackgroundShortcutRunner), about 4 cores for 9 minutes after a boot;
+// modelcatalogd serves Apple Intelligence models. enable-jobs= brings either back.
 // NOTE: vmm-hide is intentionally NOT set here because fuxi-vmm-present-proc-filter.patch defines
 // the complete 47-process iOS 27 native_vmm_hide_default[] (including Weather/WeatherWidget,
 // corebrightnessd, ControlCenter, wifip2pd, sharingd, rapportd, backboardd, CommCenter*, AppStore,
@@ -68,7 +70,7 @@ char PE_builtin_boot_args[] =
     "owner-staged-apps=1 owner-dataprotect=1 uefi-watchdog=0 log=1 "
     "sched_preemption_disable_debug_mode=0 interrupt-masked-debug-mode=0 validation_disables=0x11040 "
     "timebase-user=1 cs-lazy=1 boot-payload-release=1 "
-    "thermal=1 thermal-ms=100 cpufreq-boost=1 cpufreq-skin=0 gpu-pool=0 "
+    "thermal=1 thermal-ms=100 cpufreq-boost=1 gpu-pool=0 "
     "gpu-dcvs-boost-ms=100 gpu-dcvs-hid-boost=1 "
     "vsync-fixed=1 kernel_stack_pages=2 acm_fastsim=1 "
     "wifi-aspm=1 native-ufs-ah8=15 armcpu-psci-idle=2 armcpu-edge=1 armcpu-spi-mask=7 "
