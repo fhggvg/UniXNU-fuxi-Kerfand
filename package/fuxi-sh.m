@@ -2036,12 +2036,13 @@ static uint64_t csThreadMicros(thread_act_t t, integer_t *state, integer_t *flag
 // Prints per-thread CPU use and one "S <tid> <pc> <lr> <caller>..." line per running thread and sample.
 static int cmdCpusample(int argc, char **argv) {
     if (argc < 2) {
-        fputs("usage: cpusample <pid> [seconds] [hz]\n", stderr);
+        fputs("usage: cpusample <pid> [seconds] [hz] [all]\n", stderr);
         return 2;
     }
     const int pid = parseIntArg(argv[1], 0);
     const int sec = argc > 2 ? parseIntArg(argv[2], 2) : 2;
     const int hz  = argc > 3 ? parseIntArg(argv[3], 100) : 100;
+    const bool all = argc > 4 && strcmp(argv[4], "all") == 0; // waiting threads as well
     if (pid <= 0 || sec <= 0 || sec > 30 || hz <= 0 || hz > 1000) return 2;
     task_t task = MACH_PORT_NULL;
     kern_return_t kr = task_for_pid(mach_task_self(), pid, &task);
@@ -2072,7 +2073,7 @@ static int cmdCpusample(int argc, char **argv) {
         for (mach_msg_type_number_t i = 0; i < count; i++) {
             integer_t state = 0, flags = 0;
             const uint64_t us = csThreadMicros(list[i], &state, &flags);
-            const bool running = state == TH_STATE_RUNNING && !(flags & TH_FLAGS_IDLE);
+            const bool running = all || (state == TH_STATE_RUNNING && !(flags & TH_FLAGS_IDLE));
             if (running || k == 0 || k == samples - 1) {
                 thread_identifier_info_data_t id;
                 memset(&id, 0, sizeof(id));

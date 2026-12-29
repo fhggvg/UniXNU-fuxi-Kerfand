@@ -118,6 +118,9 @@ ANE_FORMAT_BOOL_KEYS: frozenset[str] = frozenset({
     # AudioRemixSessionManager then crashes cameracaptured when a video session starts.
     'cinematicAudioCaptureSupported',
     'VideoGreenGhostMitigationSupported',
+    # Intelligent distortion correction needs the ANE face and person networks. With it enabled, step 15 of
+    # BWPhotonicEngineNodeResourceCoordinator fails and no photo is processed.
+    'IntelligentDistortionCorrectionSupported',
     'VideoGreenGhostMitigationUsesLightSourceMaskAndKeypointDescriptorData',
 })
 
