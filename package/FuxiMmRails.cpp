@@ -15,6 +15,7 @@
 #include "FuxiMmRails.h"
 extern "C" {
 #include "QcomRpmh.h"
+extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
 }
 
 namespace {
@@ -271,6 +272,35 @@ extern "C" int fuxi_video_set_bw(uint32_t ddr_kbps, uint32_t llcc_kbps) {
     if (!guard.lock || !(gBandwidthHeld & FUXI_MM_CLIENT_VIDEO)) return -ENODEV;
     const int error = fuxi_icc_set_bw(gBandwidth[kVidcDdr], clamp(ddr_kbps), 0);
     return error ? error : fuxi_icc_set_bw(gBandwidth[kVidcLlcc], clamp(llcc_kbps), 0);
+}
+
+// The state of the shared multimedia rails and of the display that shares them, read only. The display clocks run while the panel is on.
+//   mdp    the display core clock: disp_cc_mdss_mdp_clk_src (DISP_CC 0xaf00000 + 0x80d8) and its PLL; dispcc-kalama.c gives the level it
+//          needs, 200 MHz low SVS, 325 MHz SVS, 375 MHz SVS L1, 514 MHz nominal
+//   autorefresh  INTF_1 TEAR_AUTOREFRESH_CONFIG (MDP 0xae01000 + 0x352b4): bit 31 set, the display fetches and sends every frame period
+//          without a new picture
+extern "C" size_t fuxi_mm_rail_text(char *out, size_t capacity) {
+    const bool panelOn = !&native_legacy_panel_off || !__atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE);
+    uint32_t cfg = 0, l = 0, alpha = 0, mhz = 0, autorefresh = 0;
+    MmWindow cc = {}, intf = {};
+    const bool mapped = panelOn && mapWindow(cc, 0xaf00000ull, 0xa000) && mapWindow(intf, 0xae36000ull, 0x1000);
+    if (mapped) {
+        cfg = rd32(cc, 0x80dc);
+        const uint32_t src = cfg >> 8 & 7, pll = src == 1 ? 0 : 0x1000, div2 = (cfg & 0x1f) + 1;   // half divider: output = 2 x input / div2
+        l = rd32(cc, pll + 0x10);
+        alpha = rd32(cc, pll + 0x14) & 0xffff;
+        const uint32_t vcoKhz = 19200 * (l & 0xffff) + (uint32_t)((uint64_t)19200 * alpha >> 16);
+        mhz = src == 0 ? 19 : (src == 6 ? vcoKhz / 2 : vcoKhz) * 2 / (div2 > 1 ? div2 : 2) / 1000;
+        autorefresh = rd32(intf, 0x2b4);
+    }
+    unmapWindow(cc);
+    unmapWindow(intf);
+    static const char kFmt[] __attribute__((section("__DATA_CONST,__const"))) =
+        "mm_rails clients=%#x active=%#x on=%u off=%u errors=%u mmcx_nom=%u mxc_nom=%u panel=%u mapped=%u mdp_mhz=%u mdp_cfg=%#x pll_l=%#x "
+        "pll_alpha=%#x autorefresh=%#x\n";
+    const int n = snprintf(out, capacity, kFmt, fuxi_mm_rail_clients_mask(), fuxi_mm_rail_active_mask(), gMm.state.on_count,
+                           gMm.state.off_count, gMm.state.errors, gMm.mmcxNom, gMm.mxcNom, panelOn, mapped, mhz, cfg, l, alpha, autorefresh);
+    return n > 0 ? (size_t)n < capacity ? (size_t)n : capacity - 1 : 0;
 }
 
 extern "C" uint32_t fuxi_mm_rail_active_mask(void) {
