@@ -48,10 +48,6 @@ static const struct fuxi_memlat_row fuxi_memlat_ddr_gold[] FUXI_DCVS_RO_CONST = 
 };
 /* The lowest row of the LLCC and DDR tables, voted while nothing asks for more ([src] memlat.c mon_min_freq). */
 enum { FUXI_LLCC_MIN_KHZ = 300000, FUXI_DDR_MIN_KHZ = 547000 };
-/* What the stock performance service asks for at a camera launch (vendor/etc/perf/perfboostsconfig.xml, Id 0x1081 Type 201, kalama).
- * Stock holds it for 500 ms and then relies on the camera driver's own bandwidth votes; here it is held while the camera or video
- * rails are on. */
-enum { FUXI_LLCC_CAMERA_KHZ = 1066000, FUXI_DDR_CAMERA_KHZ = 4224000 };
 
 static inline uint32_t fuxi_memlat_lookup(const struct fuxi_memlat_row *rows, unsigned count, uint32_t cpu_khz)
 {
@@ -74,19 +70,6 @@ static inline void fuxi_memlat_add(struct fuxi_mem_request *r, unsigned domain, 
     if (ddr > r->ddr_khz) r->ddr_khz = ddr;
 }
 
-/* The peak field of a bus clock manager vote for a frequency: kHz x width / (unit / 1000), width and unit from the manager's command
- * DB entry ([src] drivers/soc/qcom/dcvs/dcvs_fp.c ddrllcc_fp_commit and populate_bcm_data). 14 bits; a small vote stays at least 1
- * ([src] drivers/interconnect/qcom/bcm-voter.c bcm_div). */
-static inline uint32_t fuxi_bcm_vote(uint32_t khz, uint32_t width, uint32_t unit)
-{
-    const uint32_t unit_k = unit / 1000u;
-    if (!khz || !width || !unit_k) return 0u;
-    uint64_t v = (uint64_t)khz * width / unit_k;
-    if (v < 1u) v = 1u;
-    return v > 0x3fffu ? 0x3fffu : (uint32_t)v;
-}
-/* ACV's vote while the DDR node has one ([src] drivers/interconnect/qcom/kalama.c bcm_acv.enable_mask). */
-enum { FUXI_BCM_ACV_ENABLE = 0x8 };
 /* A lower LLCC or DDR vote goes out once the higher one was not asked for this long (window_ms of the bandwidth monitors, stock
  * vendor/bin/init.kernel.post_boot-kalama.sh). */
 #define FUXI_MEM_DOWN_HOLD_NS UINT64_C(40000000)
