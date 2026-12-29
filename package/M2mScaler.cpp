@@ -13,7 +13,8 @@
  *
  * GPU: one connection of the kernel's own (native_adreno_open_service_client) with its own address space and queue range. Every submission
  * goes through the driver's one submission path with the processes', under its lock, with its fences, preemption and recovery. The
- * connection exists from the first transform to the close of the last client, and one thread owns it.
+ * connection exists from the first transform to the close of the last client (with m2m-linger=1 until 5 s after its last use), and one
+ * thread owns it.
  *
  * CoreAnimation: backboardd rotates and scales video layers here before it hands them to the display (IOSurfaceAcceleratorTransformSurface in
  * CA::WindowServer::IOSurface::copy_iosurface). It aborts when the service exists and does not open, and composites the layer with Metal
@@ -21,7 +22,8 @@
  * (displayTakes). On a display without packed YCbCr it asks for 4:2:2 from 4:2:0, which the DPU backend does not scan out.
  *
  * Boot arguments: m2m=0 (default) publishes nothing; m2m=1 publishes the service to cameracaptured, deferredmediad and backboardd; m2m=2 to
- * every process. m2m-vt=1 also lets VideoToolbox register the scaler for its pixel transfers (see refusesVideoToolbox). */
+ * every process. m2m-vt=1 also lets VideoToolbox register the scaler for its pixel transfers (see refusesVideoToolbox). m2m-linger=1
+ * (default 0) keeps the GPU connection for 5 s after the last client. */
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -102,10 +104,10 @@ constexpr uint64_t kHints = 0x100 /* OptOutBlitClip */ | 0x200 /* LockInScaler *
 constexpr const char *kDictKey = "IOSurfaceAcceleratorCapabilitiesDict";
 constexpr uint32_t kCodeStride = 0x4000, kCoefAt = M2mShaderCount * kCodeStride, kCmdAt = kCoefAt + 0x2000, kBoBytes = kCoefAt + 0x8000, kFilters = 8;
 constexpr uint64_t kSlotBytes = 0x10000000ull;       /* one imported surface's address range */
-constexpr uint64_t kWaitNs = 1000000000ull;
+constexpr uint64_t kWaitNs = 1000000000ull, kLingerNs = 5000000000ull;
 constexpr uint32_t kPluginPriorityNormal = 1, kWritersMs = 500;
 
-unsigned gMode, gVideoToolbox;
+unsigned gLinger, gMode, gVideoToolbox;
 const OSMetaClass *gServiceMeta, *gClientMeta;
 
 struct Filter {uint32_t v, h, used; uint32_t c[M2mFilterWords];};
@@ -268,7 +270,7 @@ class FuxiM2mScaler : public IOService {
     IOLock *gate_ = nullptr;      /* one transform at a time */
     IOLock *lock_ = nullptr;      /* the fields below */
     Request *request_ = nullptr;
-    uint32_t clients_ = 0;
+    uint32_t clients_ = 0, opens_ = 0;
     bool idle_ = false;           /* the last client closed */
     thread_t reader_ = nullptr, opener_ = nullptr;   /* who last read the capabilities with no open just before, and who last opened */
     uint64_t readAt_ = 0, openAt_ = 0;
@@ -454,8 +456,9 @@ IOReturn FuxiM2mScaler::newUserClient(task_t task, void *security, UInt32 type, 
     if (!client->start(this)) {client->detach(this); client->release(); return kIOReturnNoResources;}
     IOLockLock(lock_);
     ++clients_; idle_ = false;
+    const uint32_t opened = ++opens_;
     IOLockUnlock(lock_);
-    IOLog("[m2m] opened by %s\n", name);
+    if (opened <= 8) IOLog("[m2m] opened by %s\n", name);   // VideoToolbox opens a client for every transfer
     *handler = client;
     return kIOReturnSuccess;
 }
@@ -476,12 +479,28 @@ IOReturn FuxiM2mScaler::submit(Request &r)
     IOLockUnlock(gate_);
     return r.status;
 }
+static bool passed(uint64_t since, uint64_t ns)
+{
+    uint64_t spent = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time() - since, &spent);
+    return spent >= ns;
+}
 void FuxiM2mScaler::work()
 {
     thread_set_thread_name(current_thread(), "m2m-scaler");
+    uint64_t usedAt = 0;
     for (;;) {
         IOLockLock(lock_);
-        while (!request_ && !idle_) IOLockSleep(lock_, &request_, THREAD_UNINT);
+        const bool keep = idle_ && gLinger && !passed(usedAt, kLingerNs);
+        if (!request_ && (!idle_ || keep)) {
+            if (keep) {
+                uint64_t deadline = 0;
+                clock_interval_to_deadline(500, 1000000, &deadline);
+                (void)IOLockSleepDeadline(lock_, &request_, deadline, THREAD_UNINT);
+            } else IOLockSleep(lock_, &request_, THREAD_UNINT);
+            IOLockUnlock(lock_);
+            continue;
+        }
         Request *r = request_;
         request_ = nullptr;
         const bool closing = !r && idle_;
@@ -490,6 +509,7 @@ void FuxiM2mScaler::work()
         if (closing) {gpu_.close(); continue;}
         const uint64_t began = mach_absolute_time();
         r->status = perform(*r);
+        usedAt = mach_absolute_time();
         uint64_t ns = 0;
         absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
         r->us = uint32_t(ns / 1000);
@@ -557,6 +577,7 @@ void FuxiM2mScaler::count(IOReturn status, uint32_t us, const Transform &t, uint
     if (log) ++logged_;
     IOLockUnlock(lock_);
     setProperty("M2mTransforms", done, 32);
+    setProperty("M2mClientOpens", __atomic_load_n(&opens_, __ATOMIC_RELAXED), 32);
     setProperty("M2mFailures", failed, 32);
     setProperty("M2mDisplayDeclined", declined, 32);
     setProperty("M2mLastStatus", uint32_t(status), 32);
@@ -721,6 +742,7 @@ void fuxi_m2m_probe(void)
 {
     PE_parse_boot_argn("m2m", &gMode, sizeof gMode);
     PE_parse_boot_argn("m2m-vt", &gVideoToolbox, sizeof gVideoToolbox);
+    PE_parse_boot_argn("m2m-linger", &gLinger, sizeof gLinger);
     if (gMode != 1 && gMode != 2) return;
     const OSSymbol *name = OSSymbol::withCString("AppleM2ScalerCSCDriver");
     const OSMetaClass *parent = name ? OSMetaClass::getMetaClassWithName(name) : nullptr;
@@ -736,5 +758,5 @@ void fuxi_m2m_probe(void)
     if (registered) {IOLog("[m2m] class registration failed 0x%x\n", registered); return;}
     FuxiM2mScaler *scaler = new FuxiM2mScaler;
     const bool ok = scaler && scaler->init() && scaler->publish();
-    IOLog("[m2m] service %s (m2m=%u m2m-vt=%u)\n", ok ? "published" : "not published", gMode, gVideoToolbox);
+    IOLog("[m2m] service %s (m2m=%u m2m-vt=%u linger=%u)\n", ok ? "published" : "not published", gMode, gVideoToolbox, gLinger);
 }
