@@ -10,7 +10,7 @@
 // The dictionaries have no accessor either: the subscript method of NSMutableDictionary reports its receiver while
 // one AVGestalt function is called with a marker key.
 //
-// The kernel loads it into the processes of fuxi-camera-caps-inject.patch (boot argument camera-caps, default 1).
+// The kernel loads it into the processes of fuxi-camera-caps-inject.patch (boot argument camera-caps=1).
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #include <dlfcn.h>
