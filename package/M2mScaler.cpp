@@ -93,7 +93,7 @@ constexpr uint64_t kHints = 0x100 /* OptOutBlitClip */ | 0x200 /* LockInScaler *
     0x80000000000000ull /* DefaultChromaDownsample */ | 0x200000000000000ull /* LegacyOddSizeYCbCrPixelExtension */;
 
 constexpr const char *kDictKey = "IOSurfaceAcceleratorCapabilitiesDict";
-constexpr uint32_t kCodeStride = 0x4000, kCoefAt = 0x18000, kCmdAt = 0x1a000, kBoBytes = 0x20000, kFilters = 8;
+constexpr uint32_t kCodeStride = 0x4000, kCoefAt = M2mShaderCount * kCodeStride, kCmdAt = kCoefAt + 0x2000, kBoBytes = kCoefAt + 0x8000, kFilters = 8;
 constexpr uint64_t kSlotBytes = 0x10000000ull;       /* one imported surface's address range */
 constexpr uint64_t kWaitNs = 1000000000ull;
 constexpr uint32_t kPluginPriorityNormal = 1, kWritersMs = 500;
@@ -155,7 +155,7 @@ public:
         }
         if (memory) memory->release();
         if (s) {close(); return s;}
-        for (unsigned i = 0; i < sizeof m2m_shaders / sizeof m2m_shaders[0]; ++i) memcpy(cpu_ + i * kCodeStride, m2m_shaders[i].code, m2m_shaders[i].codeBytes);
+        for (unsigned i = 0; i < M2mShaderCount; ++i) memcpy(cpu_ + i * kCodeStride, m2m_shaders[i].code, m2m_shaders[i].codeBytes);
         return kIOReturnSuccess;
     }
     /* Waits for the connection's work, then unmaps and frees everything. */
@@ -204,11 +204,10 @@ public:
         IOReturn s = bank ? kIOReturnSuccess : kIOReturnNoMemory;
         for (unsigned p = 0; !s && p < j.format->planes; ++p) {
             const uint32_t coef = kCoefAt + p * M2mTableBytes;
-            memset(cpu_ + coef, 0, M2mTableBytes);
-            uint32_t k[M2mParamDwords];
+            uint32_t k[M2mParamDwords], shader = 0;
             size_t n = 0;
-            if ((j.fill || m2mBanks(j, p, bank)) && m2mPlan(j, p, bank, reinterpret_cast<int16_t (*)[M2mTableTaps]>(cpu_ + coef), base_ + coef, k))
-                n = m2mEmit(*j.format, p, base_ + j.format->cls[p] * kCodeStride, k, cmd + at, room - at);
+            if (m2mPlan(j, p, bank, reinterpret_cast<int16_t (*)[M2mTableTaps]>(cpu_ + coef), base_ + coef, k, &shader))
+                n = m2mEmit(m2m_shaders[shader], base_ + shader * kCodeStride, k, cmd + at, room - at);
             if (!n) s = kIOReturnUnsupported;
             at += n;
         }
