@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Regenerate package/M2mShaders.h, the M2M scaler's A740 compute shaders and packets.
+"""Regenerate package/M2mShaders.h and package/M2mLanczos.h, the M2M scaler's A740 compute shaders, packets and default filter.
 
 The shader source is M2mShader.h (NIR). It is compiled with the pinned Mesa that NativeMetal compiles with, and the packets that prepare
-the CP and bind the shader come from NativeMetal's PM4 encoder. The output is committed; the kernel build does not run this. The default filter, package/M2mFilter.h, comes from MeasureM2mFilter.m.
+the CP and bind the shader come from NativeMetal's PM4 encoder. The outputs are committed; the kernel build does not run this.
 
   scripts/m2m/build-m2m-shaders.py --mesa-src <src> --mesa-build <build>
 """
 import argparse
+import math
 from pathlib import Path
 import subprocess
 import tempfile
@@ -17,6 +18,27 @@ DEVICE = HERE.parents[1]
 LIBS = ['freedreno/ir3/libfreedreno_ir3.a', 'freedreno/isa/libir3encode.a', 'freedreno/isa/libir3decode.a', 'freedreno/common/libfreedreno_common.a',
         'compiler/nir/libnir.a', 'compiler/libcompiler.a', 'compiler/isaspec/libisaspec.a', 'util/libmesa_util.a', 'util/libmesa_util_simd.a',
         'util/blake3/libblake3.a', 'c11/impl/libmesa_util_c11.a']
+
+
+def lanczos():
+    steps = 64
+    entries = 2 * steps + 1
+
+    def weight(x):
+        return 1.0 if x == 0 else 0.0 if x >= 2 else math.sin(math.pi * x) / (math.pi * x) * math.sin(math.pi * x / 2) / (math.pi * x / 2)
+    values = [round(weight(i / steps) * 16384) for i in range(entries)]
+    rows = '\n'.join('    ' + ', '.join(map(str, values[i:i + 16])) + ',' for i in range(0, entries, 16))
+    return f'''/* SPDX-License-Identifier: MIT */
+/* sinc(x) sinc(x/2) for x = 0..2 in steps of 1/{steps}, 2.14. Written by scripts/m2m/build-m2m-shaders.py. */
+#ifndef M2M_LANCZOS_H
+#define M2M_LANCZOS_H
+#include <stdint.h>
+enum {{M2mLanczosSteps = {steps}, M2mLanczosEntries = {entries}}};
+M2M_RO static const int16_t m2m_lanczos2[M2mLanczosEntries] = {{
+{rows}
+}};
+#endif
+'''
 
 
 def main():
@@ -43,6 +65,7 @@ def main():
         search = [f'-L{d}' for d in ('/opt/homebrew/lib', '/usr/local/lib') if Path(d).is_dir()]
         subprocess.run(['clang++', *objects, *[a.mesa_build / 'src' / lib for lib in LIBS], *search, '-lz', '-lzstd', '-o', tool], check=True)
         subprocess.run([tool, DEVICE / 'package/M2mShaders.h'], check=True)
+    (DEVICE / 'package/M2mLanczos.h').write_text(lanczos())
 
 
 if __name__ == '__main__':
