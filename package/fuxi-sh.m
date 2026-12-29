@@ -186,6 +186,8 @@ static int cmdHelp(int argc, char **argv) {
         "  cpusample <pid> [s] [hz]    Sample running threads (CPU use and stacks)\n"
         "  vmread <pid> <addr> [n]     Dump n bytes of a process (hex address, 8-byte words)\n"
         "  vmread <pid> find <value>   Heap and surface addresses of an 8-byte hex value\n"
+        "  vmread <pid> surfaces       Address and size of the mapped surfaces\n"
+        "  vmread <pid> raw <addr> <n> Write n bytes of a process to standard output\n"
         "  reboot-fastboot             Mark SDAM48=0x02 and reset into fastboot\n"
         "  sleep <seconds>             Sleep for N seconds\n"
         "  ioreg [-t] [-p] [filter]    Walk IOService (-t IODeviceTree, -p props)\n"
@@ -2179,9 +2181,49 @@ static int vmFind(task_t task, uint64_t value) {
     return hits ? 0 : 1;
 }
 
+static int vmSurfaces(task_t task) {
+    uint64_t addr = 0, size = 0;
+    natural_t depth = 0;
+    int found = 0;
+    for (;; addr += size) {
+        struct vm_region_submap_info_64 info;
+        mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+        if (mach_vm_region_recurse(task, &addr, &size, &depth, (vm_region_recurse_info_t)&info, &cnt) != KERN_SUCCESS) break;
+        if (info.is_submap) {
+            depth++;
+            size = 0;
+        } else if (info.user_tag == VM_MEMORY_IOSURFACE) {
+            printf("%llx %llx\n", (unsigned long long)addr, (unsigned long long)size);
+            found++;
+        }
+    }
+    return found ? 0 : 1;
+}
+
+static int vmRaw(task_t task, uint64_t addr, uint64_t n) {
+    enum { kChunk = 1 << 20 };
+    uint8_t *buf = malloc(kChunk);
+    if (!buf) return 1;
+    int rc = 0;
+    for (uint64_t off = 0; off < n && !rc; off += kChunk) {
+        const uint64_t len = n - off < kChunk ? n - off : kChunk;
+        uint64_t got = 0;
+        kern_return_t kr = mach_vm_read_overwrite(task, addr + off, len, (uint64_t)buf, &got);
+        if (kr != KERN_SUCCESS) {
+            fprintf(stderr, "vmread: %s\n", mach_error_string(kr));
+            rc = 1;
+        } else if (fwrite(buf, 1, len, stdout) != len) {
+            rc = 1;
+        }
+    }
+    free(buf);
+    return rc;
+}
+
 static int cmdVmread(int argc, char **argv) {
-    if (argc < 3 || (strcmp(argv[2], "find") == 0 && argc < 4)) {
-        fputs("usage: vmread <pid> <hex address> [bytes] | vmread <pid> find <hex value>\n", stderr);
+    if (argc < 3 || (strcmp(argv[2], "find") == 0 && argc < 4) || (strcmp(argv[2], "raw") == 0 && argc < 5)) {
+        fputs("usage: vmread <pid> <hex address> [bytes] | vmread <pid> find <hex value> | vmread <pid> surfaces | "
+              "vmread <pid> raw <hex address> <bytes>\n", stderr);
         return 2;
     }
     task_t task = MACH_PORT_NULL;
@@ -2193,6 +2235,10 @@ static int cmdVmread(int argc, char **argv) {
     int rc = 0;
     if (strcmp(argv[2], "find") == 0) {
         rc = vmFind(task, strtoull(argv[3], NULL, 16));
+    } else if (strcmp(argv[2], "surfaces") == 0) {
+        rc = vmSurfaces(task);
+    } else if (strcmp(argv[2], "raw") == 0) {
+        rc = vmRaw(task, strtoull(argv[3], NULL, 16), strtoull(argv[4], NULL, 0));
     } else {
         uint64_t words[512] = {0}, got = 0;
         uint64_t n = argc > 3 ? strtoull(argv[3], NULL, 0) : 64;

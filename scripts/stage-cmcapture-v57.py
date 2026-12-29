@@ -131,6 +131,10 @@ ANE_FORMAT_BOOL_KEYS: frozenset[str] = frozenset({
     # BWPhotonicEngineNodeResourceCoordinator fails and no photo is processed.
     'IntelligentDistortionCorrectionSupported',
     'VideoGreenGhostMitigationUsesLightSourceMaskAndKeypointDescriptorData',
+    # Tone stabilization of videos needs the local tone curves of every frame (LTMLookUpTables), which only the Apple
+    # ISP reports. Without them the stabilizer drops each frame and no video track is written. Apple uses this value
+    # for its 120 fps formats.
+    'VideoSTFSupported',
 })
 
 # Integer feature versions whose input comes from Apple hardware. Green ghost mitigation reads the keypoint
