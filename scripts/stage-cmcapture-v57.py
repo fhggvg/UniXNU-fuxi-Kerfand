@@ -38,7 +38,8 @@ switch-over rules and the sensor limits. Lens data are those of the Xiaomi 13 se
 
 --camera-calibration DIR takes the magnification of the lenses from the factory calibration of one phone
 (com.xiaomi.dcal.wu.bin and com.xiaomi.dcal.wt3.bin of its persist partition). The staged overlay then belongs to that
-phone.
+phone. With --patch-session IN OUT only the AVCaptureSession.plist of an overlay is rewritten; the result goes to
+/private/var/ngpu/cmcapture-tele or cmcapture-v57 of the phone and never to the repository.
 """
 import argparse
 from collections import Counter
@@ -357,6 +358,21 @@ def set_dual_wide_magnification(data: dict, calibration: Path | None = None) -> 
     dev['synchronizedStreamsBaseZoomFactorOverrides'] = lens_magnification(
         list(dev['synchronizedStreamsBaseZoomFactorOverrides']), calibration)
     return out
+
+
+def patch_session(source: Path, target: Path, calibration: Path) -> dict[str, dict[str, float]]:
+    """The AVCaptureSession.plist of an overlay with the magnification of the lenses of one phone."""
+    data = plistlib.loads(source.read_bytes())
+    changed = {}
+    for dev in data['AVCaptureDevices']:
+        ports = dev.get('synchronizedStreamsBaseZoomFactorOverrides')
+        if ports and set(ports) <= set(FUXI_LENSES):
+            changed[dev['uniqueName']] = dev['synchronizedStreamsBaseZoomFactorOverrides'] = lens_magnification(
+                list(ports), calibration)
+    if not changed:
+        raise SystemExit(f'{source}: no virtual rear camera')
+    target.write_bytes(plistlib.dumps(data, fmt=plistlib.FMT_BINARY, sort_keys=False))
+    return changed
 
 
 def tele_devices(sources: dict[str, Path], calibration: Path | None = None) -> list[dict]:
@@ -755,12 +771,21 @@ def main() -> None:
     parser.add_argument('--tele-cache', type=Path, help='Directory for the official files of --tele-output')
     parser.add_argument('--camera-calibration', type=Path,
                         help='Directory with com.xiaomi.dcal.wu.bin and com.xiaomi.dcal.wt3.bin of the phone')
+    parser.add_argument('--patch-session', type=Path, nargs=2, metavar=('IN', 'OUT'),
+                        help='Write the AVCaptureSession.plist IN with the values of --camera-calibration to OUT')
     parser.add_argument('--no-plutil', action='store_true', help='Serialize via Python plistlib binary')
     parser.add_argument('--self-test', action='store_true', help='Run built-in unit self-test and exit')
     args = parser.parse_args()
 
     if args.self_test:
         run_self_test()
+        return
+
+    if args.patch_session:
+        if not args.camera_calibration:
+            parser.error('--patch-session needs --camera-calibration')
+        names = patch_session(*args.patch_session, args.camera_calibration)
+        print(f"PASS: {', '.join(names)} -> {args.patch_session[1]}")
         return
 
     if not args.os_root or not args.output:
