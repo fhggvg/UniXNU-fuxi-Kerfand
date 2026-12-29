@@ -45,6 +45,13 @@ static nir_def *fetchPacked(Gen &g, nir_def *x, nir_def *rowOff)
     }
     return nir_vec(b, c, g.k.comps);
 }
+/* The same from 10 bit in 16, for the classes whose own samples are 8 bit. In the same steps as fetchPacked. */
+static nir_def *fetchWide(Gen &g, nir_def *x, nir_def *rowOff)
+{
+    Gen w = g;
+    w.k.bytes = 2; w.bpp = 2 * g.k.comps;
+    return fetch(w, x, rowOff);
+}
 static nir_def *coef(Gen &g, nir_def *word, unsigned half)
 {
     nir_builder *b = g.b;
@@ -129,7 +136,13 @@ static nir_shader *m2m_build(const nir_shader_compiler_options *o, const M2mClas
             /* The row window [x0, x0 + taps) inside the clamp range, with room for the four words read from its last taps. */
             nir_def *inside = nir_iand(b, nir_ige(b, x0, g.u(M2mClampX0)), nir_ige(b, g.u(M2mClampX1), nir_iadd(b, x0, nir_iadd_imm(b, nx, int(16 / g.bpp)))));
             nir_def *packedSrc = nir_test_mask(b, flags, M2mFlagPackedSrc);
+            const bool narrow = k.bytes == 1 && k.comps < 4;       /* 8 bit samples, which 10 bit ones may become */
             if (k.bytes == 2) inside = nir_iand(b, inside, nir_inot(b, packedSrc));
+            if (narrow) inside = nir_iand(b, inside, nir_inot(b, nir_test_mask(b, flags, M2mFlagPackedSrc | M2mFlagWideSrc)));
+            /* Three 10 bit samples in a word: the taps of a row that fit five words (four for luma) are read at once. */
+            const unsigned most = k.comps == 1 ? 10 : 6, span = k.comps == 1 ? 12 : 15;
+            nir_def *atOnce = narrow ? nir_iand(b, nir_iand(b, packedSrc, nir_uge(b, g.i(int(most)), nx)),
+                                                nir_iand(b, nir_ige(b, x0, g.u(M2mClampX0)), nir_ige(b, g.u(M2mClampX1), nir_iadd_imm(b, x0, (span + 1) / k.comps)))) : NULL;
             nir_variable *acc = nir_local_variable_create(b->impl, vecT, "acc"), *t = nir_local_variable_create(b->impl, glsl_uint_type(), "t");
             nir_store_var(b, acc, nir_imm_zero(b, k.comps, 32), (1u << k.comps) - 1); nir_store_var(b, t, g.i(0), 1);
             nir_push_loop(b);
@@ -173,6 +186,26 @@ static nir_shader *m2m_build(const nir_shader_compiler_options *o, const M2mClas
                     for (unsigned c = 1; c < groups; ++c) nir_pop_if(b, NULL);
                 }
                 nir_push_else(b, NULL);
+                if (narrow) {
+                    nir_push_if(b, atOnce);
+                    nir_def *s = nir_imul_imm(b, x0, k.comps), *third = nir_ushr_imm(b, nir_imul_imm(b, s, 43691), 17);     /* s / 3 for s < 65536 */
+                    nir_def *sh = nir_imul_imm(b, nir_isub(b, s, nir_imul_imm(b, third, 3)), 10), *back = nir_isub_imm(b, 30, sh);
+                    nir_def *w = g.load(M2mSrcBase, nir_iadd(b, rowOff, nir_ishl_imm(b, third, 2)), 4), *sum = nir_load_var(b, row);
+                    nir_def *in[5], *a[5];
+                    for (unsigned n2 = 0; n2 < 4; ++n2) in[n2] = nir_channel(b, w, n2);
+                    if (span == 15) in[4] = g.load(M2mSrcBase, nir_iadd_imm(b, nir_iadd(b, rowOff, nir_ishl_imm(b, third, 2)), 16), 1);
+                    for (unsigned n2 = 0; n2 < span / 3; ++n2) {
+                        a[n2] = nir_ushr(b, in[n2], sh);
+                        if (n2 + 1 < span / 3) a[n2] = nir_ior(b, a[n2], nir_ishl(b, in[n2 + 1], back));
+                    }
+                    for (unsigned j = 0; j < most; ++j) {
+                        nir_def *comp[4];
+                        for (unsigned m = 0; m < k.comps; ++m) comp[m] = nir_fmul_imm(b, nir_u2f32(b, g.field(a[(j * k.comps + m) / 3], (j * k.comps + m) % 3 * 10, 10)), 0.25);
+                        sum = nir_fadd(b, sum, nir_fmul(b, nir_vec(b, comp, k.comps), nir_replicate(b, coef(g, nir_channel(b, cf[j / 8], (j % 8) / 2), j & 1), k.comps)));
+                    }
+                    nir_store_var(b, row, sum, (1u << k.comps) - 1);
+                    nir_push_else(b, NULL);
+                }
                 {
                     nir_variable *h = nir_local_variable_create(b->impl, glsl_uint_type(), "h"); nir_store_var(b, h, g.i(0), 1);
                     nir_push_loop(b);
@@ -184,11 +217,19 @@ static nir_shader *m2m_build(const nir_shader_compiler_options *o, const M2mClas
                         nir_def *hw = pick(g, cf, nir_ushr_imm(b, hn, 1));
                         nir_def *hc = nir_i2f32(b, nir_ishr_imm(b, nir_ishl(b, hw, nir_bcsel(b, nir_test_mask(b, hn, 1), g.i(0), g.i(16))), 16));
                         nir_def *in;
-                        if (k.bytes == 2) {
+                        if (k.bytes == 2 || narrow) {
                             nir_push_if(b, packedSrc);
                             nir_def *three = fetchPacked(g, sx, rowOff);
+                            if (narrow) three = nir_fmul_imm(b, three, 1.0 / 256);
                             nir_push_else(b, NULL);
                             nir_def *plain = fetch(g, sx, rowOff);
+                            if (narrow) {
+                                nir_def *isWide = nir_test_mask(b, flags, M2mFlagWideSrc);
+                                nir_push_if(b, isWide);
+                                nir_def *wide = nir_fmul_imm(b, fetchWide(g, sx, rowOff), 1.0 / 256);
+                                nir_push_else(b, NULL); nir_pop_if(b, NULL);
+                                plain = nir_if_phi(b, wide, plain);
+                            }
                             nir_pop_if(b, NULL);
                             in = nir_if_phi(b, three, plain);
                         } else in = fetch(g, sx, rowOff);
@@ -196,6 +237,7 @@ static nir_shader *m2m_build(const nir_shader_compiler_options *o, const M2mClas
                     }
                     nir_pop_loop(b, NULL);
                 }
+                if (narrow) nir_pop_if(b, NULL);
                 nir_pop_if(b, NULL);
                 nir_store_var(b, acc, nir_fadd(b, nir_load_var(b, acc), nir_fmul(b, nir_load_var(b, row), nir_replicate(b, vc, k.comps))), (1u << k.comps) - 1);
             }

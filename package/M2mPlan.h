@@ -44,10 +44,11 @@ static inline uint32_t m2mRowBytes(const M2mFormat &f, unsigned plane, uint32_t 
 {
     return f.packed ? (width * (plane ? 2 : 1) + 2) / 3 * 4 : width * m2m_shaders[f.cls[plane]].bytesPerElement;
 }
-/* Whether two formats hold the same samples: 10 bit, one range and one subsampling, in 16 bits each or three in a word. */
-static inline bool m2mSameSamples(const M2mFormat &a, const M2mFormat &b)
+/* Whether a destination of format `to` takes the samples of `from`: one range and one subsampling, 10 bit samples in 16 bits each or three in a
+ * word. They may become 8 bit ones, of which each is four of their steps (measured on Apple's scaler, which adds dither). */
+static inline bool m2mSameSamples(const M2mFormat &to, const M2mFormat &from)
 {
-    return &a == &b || (a.planes == 2 && b.planes == 2 && a.lowBits && b.lowBits && a.video == b.video && a.subX == b.subX && a.subY == b.subY);
+    return &to == &from || (to.planes == 2 && from.planes == 2 && from.lowBits && to.video == from.video && to.subX == from.subX && to.subY == from.subY);
 }
 struct M2mPlane {uint64_t gpu; uint32_t stride, width, height;};   /* width and height in elements */
 struct M2mSurface {uint32_t width, height; M2mPlane plane[2];};
@@ -197,10 +198,11 @@ static inline bool m2mPlan(const M2mJob &j, unsigned plane, M2mBank bank[2], int
     k[M2mSrcBase] = uint32_t(s.gpu); k[M2mSrcBase + 1] = uint32_t(s.gpu >> 32); k[M2mSrcStride] = s.stride;
     /* Rotated clockwise, output rows follow the source's X axis and output columns its Y axis from the bottom; flips follow. */
     const bool backX = rot ? j.transform & 1 : j.transform & 2, backY = rot ? !(j.transform & 2) : j.transform & 1;
-    k[M2mFlags] = (backX ? M2mFlagReverseX : 0) | (backY ? M2mFlagReverseY : 0) | (rot ? M2mFlagSwap : 0) | (j.from->packed ? M2mFlagPackedSrc : 0);
+    k[M2mFlags] = (backX ? M2mFlagReverseX : 0) | (backY ? M2mFlagReverseY : 0) | (rot ? M2mFlagSwap : 0) | (j.from->packed ? M2mFlagPackedSrc : 0) |
+        (!j.from->packed && j.from->lowBits && !f.lowBits ? M2mFlagWideSrc : 0);
     /* The same size from a whole source element, without a filter of the client's: the samples as they are. */
     const uint32_t nx = rot ? h : w, ny = rot ? w : h;
-    if (!j.filter && !f.packed && !j.from->packed && ax.step == 1u << 20 && ay.step == 1u << 20 && !((ax.off | ay.off) & 0xfffff) && ax.off >= 0 && ay.off >= 0 &&
+    if (!j.filter && !f.packed && !j.from->packed && j.from->lowBits == f.lowBits && ax.step == 1u << 20 && ay.step == 1u << 20 && !((ax.off | ay.off) & 0xfffff) && ax.off >= 0 && ay.off >= 0 &&
         uint32_t(ax.off >> 20) == ax.clamp0 && uint32_t(ay.off >> 20) == ay.clamp0 && ax.clamp1 - ax.clamp0 + 1 >= nx && ay.clamp1 - ay.clamp0 + 1 >= ny) {
         k[M2mOffX] = backX ? ax.clamp1 : ax.clamp0; k[M2mOffY] = backY ? ay.clamp1 : ay.clamp0;
         *shader = M2mFilterShaders + (bpp == 1 ? 0 : bpp == 2 ? 1 : 2);
