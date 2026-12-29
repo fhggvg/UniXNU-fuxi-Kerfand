@@ -314,7 +314,7 @@ class FuxiM2mClient : public IOUserClient {
     uint32_t next_ = 0;
     mach_port_t port_ = MACH_PORT_NULL;
     bool closed_ = false, display_ = false;   /* display_: backboardd's */
-    IOReturn transform(Transform &t);
+    IOReturn transform(const Transform &t);
     IOReturn setFilter(const FilterArgs &a);
     const uint32_t *findFilter(uint32_t v, uint32_t h);
 public:
@@ -630,7 +630,7 @@ IOReturn FuxiM2mClient::setFilter(const FilterArgs &a)
     IODeleteData(in, Filter, 1);
     return s;
 }
-IOReturn FuxiM2mClient::transform(Transform &t)
+IOReturn FuxiM2mClient::transform(const Transform &t)
 {
     const bool fill = t.flags & kWriteOnly;
     if (t.flags & ~(kTransformBits | kCustomFilter | kWriteOnly | kHints)) return kIOReturnUnsupported;
@@ -641,9 +641,6 @@ IOReturn FuxiM2mClient::transform(Transform &t)
     if (!root) return kIOReturnNotReady;
     OSObject *dst = native_legacy_surface_lookup(root, t.dst, task_), *src = fill || !dst ? nullptr : native_legacy_surface_lookup(root, t.src, task_);
     IOReturn s = dst && (fill || src) ? kIOReturnSuccess : kIOReturnBadArgument;
-    /* A rectangle without a size stands for the whole surface. */
-    if (src && !t.sw && !t.sh) {t.sx = t.sy = 0; t.sw = native_legacy_surface_width(src) << 16; t.sh = native_legacy_surface_height(src) << 16;}
-    if (dst && !t.dw && !t.dh) {t.dx = t.dy = 0; t.dw = uint32_t(native_legacy_surface_width(dst)); t.dh = uint32_t(native_legacy_surface_height(dst));}
     const uint32_t cc = dst ? native_legacy_surface_format(dst) : 0, sc = src ? native_legacy_surface_format(src) : cc;
     const M2mFormat *format = m2mFormat(cc), *from = m2mFormat(sc);
     if (!s && (!format || !from || !m2mSameSamples(*format, *from) || (display_ && !displayTakes(*format, src, dst)))) s = kIOReturnUnsupported;
