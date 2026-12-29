@@ -35,14 +35,20 @@ Triple Camera). XNU mounts it instead of the first one when the boot argument h1
 with a telephoto channel. Its entries come from the same iOS build: the iPhone 17 Pro (V53, telephoto sensor 0x0973)
 for the devices and the tuning, the iPhone 15 Pro (D83, 3x telephoto with one 12 MP readout) for the zoom steps, the
 switch-over rules and the sensor limits. Lens data are those of the Xiaomi 13 sensor modules.
+
+--camera-calibration DIR takes the magnification of the lenses from the factory calibration of one phone
+(com.xiaomi.dcal.wu.bin and com.xiaomi.dcal.wt3.bin of its persist partition). The staged overlay then belongs to that
+phone.
 """
 import argparse
+from collections import Counter
 import copy
 import hashlib
 import json
 from pathlib import Path
 import plistlib
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -304,7 +310,36 @@ def fuxi_zoom_factors(ports: list[str]) -> dict[str, float]:
     return {p: round(scale[p] / base, 4) for p in ports}
 
 
-def tele_devices(sources: dict[str, Path]) -> list[dict]:
+def decode_calibration(blob: bytes) -> bytes:
+    """The 4096 byte block of a dual camera calibration file. It is XORed with a key of 256 bytes; most of the block is
+    zero, so the most frequent byte of every column is the key."""
+    for start in range(min(64, len(blob) - 4095)):
+        block = blob[start:start + 4096]
+        key = bytes(Counter(block[i::256]).most_common(1)[0][0] for i in range(256))
+        plain = bytes(b ^ key[i % 256] for i, b in enumerate(block))
+        if plain.startswith(b'Xiaomi\0'):
+            return plain
+    raise ValueError('no dual camera calibration in the file')
+
+
+def calibrated_zoom_factors(directory: Path) -> dict[str, float]:
+    """Magnification relative to the ultra wide: ratio of the focal lengths, all counted in images of 2000 x 1500 pixels
+    that hold the whole 4:3 readout. The first camera of the pairs is the wide (wu) and the telephoto (wt3)."""
+    focal = {}
+    for pair in ('wu', 'wt3'):
+        plain = decode_calibration((directory / f'com.xiaomi.dcal.{pair}.bin').read_bytes())
+        if struct.unpack_from('<2H', plain, 0xE9) != (2000, 1500):
+            raise ValueError(f'{pair}: unexpected image size')
+        focal[pair] = struct.unpack_from('<d', plain, 0xED)[0] / struct.unpack_from('<d', plain, 0x115)[0]
+    factors = {'PortTypeBackSuperWide': 1.0, 'PortTypeBack': focal['wu'],
+               'PortTypeBackTelephoto': focal['wu'] * focal['wt3']}
+    for port, nominal in fuxi_zoom_factors(list(FUXI_LENSES)).items():
+        if abs(factors[port] / nominal - 1.0) > 0.08:
+            raise ValueError(f'{port}: calibration and lens data differ by more than 8 percent')
+    return factors
+
+
+def tele_devices(sources: dict[str, Path], calibration: Path | None = None) -> list[dict]:
     """The V53 devices with a telephoto, with the 3x parameters of the D83 and the lens data of the Xiaomi 13."""
     pro, three = ({d['uniqueName']: d for d in plistlib.loads((sources[k] / 'AVCaptureSession.plist').read_bytes())
                    ['AVCaptureDevices']} for k in ('V53', 'D83'))
@@ -349,14 +384,19 @@ def tele_devices(sources: dict[str, Path]) -> list[dict]:
         # As on the dual wide camera of V57: the sensors have no common exposure center, and the preview is shown
         # without electronic stabilization.
         dev['midFrameSynchronizationNotSupported'] = True
-        dev['synchronizedStreamsBaseZoomFactorOverrides'] = fuxi_zoom_factors(
-            list(dev['synchronizedStreamsClientBaseZoomFactorsByPortType']))
+        ports = list(dev['synchronizedStreamsClientBaseZoomFactorsByPortType'])
+        factors = fuxi_zoom_factors(ports)
+        if calibration is not None:
+            measured = calibrated_zoom_factors(calibration)
+            base = min(measured[p] for p in ports)
+            factors = {p: round(measured[p] / base, 4) for p in ports}
+        dev['synchronizedStreamsBaseZoomFactorOverrides'] = factors
     return out
 
 
-def add_tele_session(data: dict, sources: dict[str, Path]) -> dict:
+def add_tele_session(data: dict, sources: dict[str, Path], calibration: Path | None = None) -> dict:
     out = copy.deepcopy(data)
-    out['AVCaptureDevices'] += tele_devices(sources)
+    out['AVCaptureDevices'] += tele_devices(sources, calibration)
     return out
 
 
@@ -449,7 +489,7 @@ def write_binary_plist(data: dict, dest: Path, use_plutil: bool = True) -> str:
 
 
 def stage_v57_overlay(os_root: Path, output_dir: Path, use_plutil: bool = True,
-                      tele_sources: dict[str, Path] | None = None) -> dict:
+                      tele_sources: dict[str, Path] | None = None, calibration: Path | None = None) -> dict:
     src_v57 = os_root / 'System/Library/PrivateFrameworks/CMCapture.framework/V57'
     if not src_v57.is_dir():
         raise SystemExit(f'Missing V57 CMCapture directory in OS mount: {src_v57}')
@@ -472,7 +512,7 @@ def stage_v57_overlay(os_root: Path, output_dir: Path, use_plutil: bool = True,
     avc_src = src_v57 / 'AVCaptureSession.plist'
     avc_in = plistlib.loads(avc_src.read_bytes())
     if tele_sources is not None:
-        avc_in = add_tele_session(avc_in, tele_sources)
+        avc_in = add_tele_session(avc_in, tele_sources, calibration)
     avc_data, avc_stats = transform_avcapture_session(avc_in)
     avc_dst = out_v57 / 'AVCaptureSession.plist'
     avc_sha = write_binary_plist(avc_data, avc_dst, use_plutil=use_plutil)
@@ -693,6 +733,8 @@ def main() -> None:
     parser.add_argument('--output', type=Path, help='Output staging directory')
     parser.add_argument('--tele-output', type=Path, help='Output staging directory of the overlay with the telephoto')
     parser.add_argument('--tele-cache', type=Path, help='Directory for the official files of --tele-output')
+    parser.add_argument('--camera-calibration', type=Path,
+                        help='Directory with com.xiaomi.dcal.wu.bin and com.xiaomi.dcal.wt3.bin of the phone')
     parser.add_argument('--no-plutil', action='store_true', help='Serialize via Python plistlib binary')
     parser.add_argument('--self-test', action='store_true', help='Run built-in unit self-test and exit')
     args = parser.parse_args()
@@ -708,7 +750,8 @@ def main() -> None:
     print(f"PASS: staged {len(report['files'])} V57 CMCapture capability plists -> {args.output / 'V57'}")
     if args.tele_output:
         sources = fetch_tele_sources(args.tele_cache or args.tele_output / 'sources')
-        report = stage_v57_overlay(args.os_root, args.tele_output, use_plutil=not args.no_plutil, tele_sources=sources)
+        report = stage_v57_overlay(args.os_root, args.tele_output, use_plutil=not args.no_plutil, tele_sources=sources,
+                                   calibration=args.camera_calibration)
         print(f"PASS: staged {len(report['files'])} telephoto CMCapture plists -> {args.tele_output / 'V57'}")
 
 

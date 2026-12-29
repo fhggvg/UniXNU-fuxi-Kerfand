@@ -1,7 +1,8 @@
 Load /usr/lib/libunixnu_camera_caps.dylib into the processes that show the camera
 interface (Camera, the lock screen camera and the camera of Messages), so that
-CameraUI sees the capabilities of the mounted CMCapture overlay. The boot argument
-camera-caps=0 turns it off, and a missing library leaves the process unchanged.
+CameraUI sees the capabilities of the mounted CMCapture overlay. This happens with the
+boot argument camera-caps=1. By default the camera interface keeps the table of V57 and
+uses the Back Dual Wide Camera. A missing library leaves the process unchanged.
 
 Extends the rules of fuxi-apple-auth-store-inject.patch.
 
@@ -29,7 +30,7 @@ index ffe1d4d..a747ad4 100644
 +				}
 +				int enabled = __atomic_load_n(&ios_camera_enabled, __ATOMIC_RELAXED);
 +				if (enabled < 0) {
-+					int v = 1;
++					int v = 0;
 +					PE_parse_boot_argn(kIosCameraArg, &v, sizeof(v));
 +					enabled = (v != 0) ? 1 : 0;
 +					__atomic_store_n(&ios_camera_enabled, enabled, __ATOMIC_RELAXED);
@@ -65,7 +66,7 @@ index 7a4a534..85757ab 100644
 +					}
 +					int enabled = __atomic_load_n(&ios_camera_amfi, __ATOMIC_RELAXED);
 +					if (enabled < 0) {
-+						int v = 1;
++						int v = 0;
 +						PE_parse_boot_argn(kIosCameraArg, &v, sizeof(v));
 +						enabled = (v != 0) ? 1 : 0;
 +						__atomic_store_n(&ios_camera_amfi, enabled, __ATOMIC_RELAXED);
