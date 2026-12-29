@@ -914,7 +914,7 @@ static void fuxiAdspLog(void *, wait_result_t) {
         bool changed = strncmp(lastText, native_adsp_text, sizeof lastText) != 0 ||
                        strncmp(lastUnk, gGlink.unknown_names, sizeof lastUnk) != 0 ||
                        memcmp(lastR, r, sizeof r) != 0;
-        for (unsigned i = 0; i < 16; ++i) if ((i != 2 && i != 9 && i != 10 && a[i] != last[i]) || (i > 4 && q[i] != lastQ[i]) ||
+        for (unsigned i = 0; i < 16; ++i) if ((i != 2 && i != 9 && i != 10 && a[i] != last[i]) || (i > 4 && i != 14 && q[i] != lastQ[i]) ||
                                               (i < 14 && b[i] != lastB[i])) changed = true;
         if (!changed && tick % (tick < 30 ? 15 : 4)) continue;
         memcpy(last, a, sizeof a); memcpy(lastQ, q, sizeof q); memcpy(lastB, b, sizeof b); memcpy(lastR, r, sizeof r);
@@ -933,8 +933,9 @@ static void fuxiAdspLog(void *, wait_result_t) {
             }
             printf("\n");
         }
-        printf("[fuxi-qrtr] st %d in %d data %d bad %d out %d refused %d loc %d/%d node %d svcs %d up %d down %d unrouted %d \"%.60s\"\n",
-               q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], q[9], q[10], q[11], q[12], native_qrtr_text);
+        printf("[fuxi-qrtr] st %d in %d data %d bad %d out %d refused %d loc %d/%d node %d svcs %d up %d down %d unrouted %d resume %d late %d owed %d \"%.60s\"\n",
+               q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], q[9], q[10], q[11], q[12], q[14], q[15] & 0xffff,
+               (int)((uint32_t)q[15] >> 16), native_qrtr_text);
         printf("[fuxi-battery] st %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d | raw %d %d %d %d %d %d %d valid %#x %d %d\n",
                b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15],
                r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9]);

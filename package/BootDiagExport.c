@@ -239,6 +239,26 @@ SYSCTL_PROC(_hw, OID_AUTO, fuxi_video,
             CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
             unixnu_fuxi_video, "A", d_fuxi_video);
 
+extern uint32_t qcom_qsh_gyro_status_text(char *out, uint32_t capacity) __attribute__((weak_import));   // QcomQshSensors
+extern volatile int32_t native_qrtr_stats[16] __attribute__((weak_import));                              // ShengQrtr.c
+
+static int unixnu_fuxi_gyro SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&qcom_qsh_gyro_status_text) return ENOTSUP;
+    char out[768];
+    uint32_t at = qcom_qsh_gyro_status_text(out, sizeof(out) - 128);
+    if (!at) return ENOTSUP;
+    if (&native_qrtr_stats)
+        at += (uint32_t)snprintf(out + at, sizeof(out) - at, " qrtr_in=%d out=%d refused=%d resume=%d late=%d owed=%d", native_qrtr_stats[2],
+                                 native_qrtr_stats[4], native_qrtr_stats[5], native_qrtr_stats[14], native_qrtr_stats[15] & 0xffff,
+                                 (int)((uint32_t)native_qrtr_stats[15] >> 16));
+    return SYSCTL_OUT(req, out, (size_t)at + 1);
+}
+static const char d_fuxi_gyro[] BDE_DC = "Gyro stream, requests, camera window reads and IPC router flow control";
+SYSCTL_PROC(_hw, OID_AUTO, fuxi_gyro,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_fuxi_gyro, "A", d_fuxi_gyro);
+
 /* TMP_CAMDBG: temporary live camera MMIO/bisect debug sysctl (removed after bring-up) */
 static int unixnu_fuxi_cam_dbg SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
