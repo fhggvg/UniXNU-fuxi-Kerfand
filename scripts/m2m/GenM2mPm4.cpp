@@ -4,7 +4,7 @@
 using namespace nm::pm4;
 struct State {uint32_t instrlen, constlen, full, half, branchstack, shared, wgid, localid; bool thread128;};
 #define OK(x) do {if ((x) != NM_EMIT_OK) return false;} while (0)
-bool m2m_pm4(const State &s, std::vector<uint32_t> *preamble, std::vector<uint32_t> *bind, unsigned *base_at, std::vector<uint32_t> *dispatch, uint32_t lx, uint32_t ly, uint32_t params)
+bool m2m_pm4(const State &s, std::vector<uint32_t> *preamble, std::vector<uint32_t> *bind, unsigned *base_at, std::vector<uint32_t> *dispatch, std::vector<uint32_t> *stamp, uint32_t lx, uint32_t ly, uint32_t params)
 {
     IbLimits lim{}; lim.emit_ib1_preamble = true; lim.chip_id = 0x43050a01;
     IbWriter w(lim);
@@ -35,5 +35,10 @@ bool m2m_pm4(const State &s, std::vector<uint32_t> *preamble, std::vector<uint32
     OK(w.emit_reg32(SP_CS_NDRANGE_7(A7XX, .localsizex = lx - 1, .localsizey = ly - 1, .localsizez = 0)));
     const uint32_t ex[4] = {0, 0xaaaa0003u, 0xaaaa0004u, 1}; OK(w.emit_pkt7(CP_EXEC_CS, ex, 4));
     dispatch->assign(w.scratch_words().begin() + d, w.scratch_words().end());
+    const size_t t = w.word_count();
+    OK(w.emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0));
+    const auto r2m = CP_REG_TO_MEM_0(.reg = REG_A6XX_CP_ALWAYS_ON_COUNTER, .cnt = 2, ._64b = true);
+    const uint32_t to[3] = {uint32_t(r2m.value), 0xaaaa0005u, 0xaaaa0006u}; OK(w.emit_pkt7(CP_REG_TO_MEM, to, 3));
+    stamp->assign(w.scratch_words().begin() + t, w.scratch_words().end());
     return true;
 }
