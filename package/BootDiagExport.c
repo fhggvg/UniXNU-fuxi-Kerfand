@@ -378,6 +378,18 @@ static const char d_fuxi_gyro[] BDE_DC = "Gyro stream, requests, camera window r
 SYSCTL_PROC(_hw, OID_AUTO, fuxi_gyro,
             CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
             unixnu_fuxi_gyro, "A", d_fuxi_gyro);
+extern uint32_t qcom_qsh_sensors_status_text(char *out, uint32_t capacity) __attribute__((weak_import));   // QcomQshSensors
+static int unixnu_fuxi_sensors SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&qcom_qsh_sensors_status_text) return ENOTSUP;
+    char out[640];
+    const uint32_t n = qcom_qsh_sensors_status_text(out, sizeof(out));
+    return n ? SYSCTL_OUT(req, out, (size_t)n + 1) : ENOTSUP;
+}
+static const char d_fuxi_sensors[] BDE_DC = "Sensor hub: demand in us / stream / Hz / events of each sensor";
+SYSCTL_PROC(_hw, OID_AUTO, fuxi_sensors,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_fuxi_sensors, "A", d_fuxi_sensors);
 // Battery, charger DSP and adapter session as ShengBattery.cpp last read them; the read itself touches no hardware.
 extern volatile int32_t native_battery_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_charger_stats[16] __attribute__((weak_import));
