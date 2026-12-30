@@ -887,12 +887,14 @@ static int waitForFodFinger(uint32_t timeout_ms, uint32_t startCancelSeq) {
 }
 
 /* Capture one optical fingerprint frame under Samsung E6 1000-nit LHBM spotlight.
- * Sensor::captureImage (libgf_hal.so 0x3304c) sends a 40-byte (0x28) GF_CMD_SENSOR_CAPTURE_IMG payload. */
-static int captureOpticalFrameLocked(int32_t *taStatusOut, uint32_t captureType) {
+ * sensor_do_capture_image (gffuxi 0x233d0): operation is u32 at +0x20 (1=ENROLL, 2=AUTH),
+ * retry/flag is u32 at +0x1c (0=first attempt, 1=retry). */
+static int captureOpticalFrameLocked(int32_t *taStatusOut, uint32_t captureType, uint32_t retryFlag = 0u) {
     setSpotlight(true);
-    IOSleep(45); /* 45 ms = ~5 frames at 120 Hz for SpringBoard #FFFFFF circle + E6 LHBM */
+    IOSleep(75); /* >= 75 ms for SpringBoard #FFFFFF spotlight + Samsung E6 1000-nit LHBM to latch */
     uint8_t capBuf[40] = {};
-    memcpy(capBuf + 0x1c, &captureType, 4);
+    memcpy(capBuf + 0x1c, &retryFlag, 4);
+    memcpy(capBuf + 0x20, &captureType, 4);
     int32_t taSt = 0;
     int rc = gfSendCmdLocked(kGfTargetSensor, kGfCmdSensorCaptureImg, capBuf, sizeof(capBuf), &taSt);
     setSpotlight(false);
@@ -1165,11 +1167,18 @@ static int fpDevIoctl(dev_t dev, u_long cmd, caddr_t data, int fflag, struct pro
                 (void)gfSendCmdLocked(kGfTargetBio, kGfCmdAuthAuthenticate, reqAuth, sizeof(reqAuth));
             }
             int32_t capTa = 0;
-            rc = captureOpticalFrameLocked(&capTa, 2u);
-            if (rc == 0) {
-                bool matched = false;
-                int32_t taRes = capTa;
-                uint32_t matchedTaFid = 0;
+            bool matched = false;
+            int32_t taRes = 0;
+            uint32_t matchedTaFid = 0;
+            for (uint32_t attempt = 0; attempt < 2u; ++attempt) {
+                if (attempt > 0 && (__atomic_load_n(&gFodDown, __ATOMIC_ACQUIRE) == 0u ||
+                                    __atomic_load_n(&gCancelSeq, __ATOMIC_ACQUIRE) != seq)) {
+                    break;
+                }
+                capTa = 0;
+                rc = captureOpticalFrameLocked(&capTa, 2u, attempt);
+                if (rc != 0) break;
+                taRes = capTa;
                 if (gTaTemplatesActive) {
                     /* SZAlgo::authImage (libgf_hal.so 0x3c448) uses 160-byte (0xa0) payload */
                     uint8_t authBuf[160] = {};
@@ -1184,10 +1193,14 @@ static int fpDevIoctl(dev_t dev, u_long cmd, caddr_t data, int fflag, struct pro
                         matchedTaFid = f28 ? f28 : (f30 ? f30 : (f20 ? f20 : f38));
                         uint8_t postBuf[44] = {};
                         (void)gfSendCmdLocked(kGfTargetBio, kGfCmdAuthPostAuth, postBuf, sizeof(postBuf));
+                        break;
                     }
                 } else {
                     matched = (capTa == 0);
+                    if (matched) break;
                 }
+            }
+            if (rc == 0) {
                 mr->ta_status = taRes;
                 if (matched) {
                     uint32_t pick = 0;
