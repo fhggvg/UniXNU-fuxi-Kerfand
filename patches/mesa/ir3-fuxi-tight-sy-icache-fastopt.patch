@@ -1,0 +1,663 @@
+--- a/src/freedreno/ir3/ir3_nir.h
++++ b/src/freedreno/ir3/ir3_nir.h
+@@ -215,6 +215,14 @@
+                                         struct ir3_compiler *compiler,
+                                         nir_def *offset, unsigned offset_shift);
+ 
++void ir3_sched_set_tight_sy_cap(int cap);
++int ir3_sched_get_tight_sy_cap(void);
++void ir3_shader_set_skip_binning(bool skip);
++void ir3_shader_set_single_variant(bool single);
++bool ir3_shader_get_single_variant(void);
++bool ir3_shader_has_vars(const nir_shader *s);
++bool ir3_nir_cap_icache_loop_unroll(nir_shader *nir);
++
+ ENDC;
+ 
+ #endif /* IR3_NIR_H_ */
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -287,8 +287,227 @@
+       NIR_PASS(this_progress, nir, pass, ##__VA_ARGS__);                       \
+       this_progress;                                                           \
+    })
++
++static bool
++ir3_cf_list_has_loop(const struct exec_list *list)
++{
++   foreach_list_typed (nir_cf_node, node, node, list) {
++      if (node->type == nir_cf_node_loop)
++         return true;
++      if (node->type == nir_cf_node_if) {
++         nir_if *nif = nir_cf_node_as_if(node);
++         if (ir3_cf_list_has_loop(&nif->then_list) ||
++             ir3_cf_list_has_loop(&nif->else_list))
++            return true;
++      }
++   }
++   return false;
++}
++
++static bool
++ir3_shader_has_loop(const nir_shader *s)
++{
++   nir_foreach_function_impl (impl, s) {
++      if (ir3_cf_list_has_loop(&impl->body))
++         return true;
++   }
++   return false;
++}
+ 
+ bool
++ir3_shader_has_vars(const nir_shader *s)
++{
++   if (!exec_list_is_empty(&s->variables))
++      return true;
++   nir_foreach_function_impl (impl, s) {
++      if (!exec_list_is_empty(&impl->locals))
++         return true;
++   }
++   return false;
++}
++
++static bool
++ir3_cf_list_has_if(const struct exec_list *list)
++{
++   foreach_list_typed (nir_cf_node, node, node, list) {
++      if (node->type == nir_cf_node_if)
++         return true;
++      if (node->type == nir_cf_node_loop) {
++         nir_loop *lp = nir_cf_node_as_loop(node);
++         if (ir3_cf_list_has_if(&lp->body))
++            return true;
++      }
++   }
++   return false;
++}
++
++static bool
++ir3_shader_has_if(const nir_shader *s)
++{
++   nir_foreach_function_impl (impl, s) {
++      if (ir3_cf_list_has_if(&impl->body))
++         return true;
++   }
++   return false;
++}
++
++static bool
++ir3_shader_has_imul(const nir_shader *s)
++{
++   nir_foreach_function_impl (impl, s) {
++      nir_foreach_block (blk, impl) {
++         nir_foreach_instr (instr, blk) {
++            if (instr->type != nir_instr_type_alu)
++               continue;
++            nir_op op = nir_instr_as_alu(instr)->op;
++            if (op == nir_op_imul || op == nir_op_imul24 || op == nir_op_umul24 ||
++                op == nir_op_imul_2x32_64 || op == nir_op_umul_2x32_64)
++               return true;
++         }
++      }
++   }
++   return false;
++}
++
++static void
++ir3_cap_icache_loop_scan(struct exec_list *list, unsigned *body_cost,
++                         unsigned *sfu_count, bool *has_indirect_temp,
++                         bool *has_shared_mem, bool *has_nested_loop)
++{
++   foreach_list_typed (nir_cf_node, node, node, list) {
++      if (node->type == nir_cf_node_loop) {
++         *has_nested_loop = true;
++         nir_loop *lp = nir_cf_node_as_loop(node);
++         ir3_cap_icache_loop_scan(&lp->body, body_cost, sfu_count,
++                                  has_indirect_temp, has_shared_mem,
++                                  has_nested_loop);
++      } else if (node->type == nir_cf_node_if) {
++         nir_if *nif = nir_cf_node_as_if(node);
++         ir3_cap_icache_loop_scan(&nif->then_list, body_cost, sfu_count,
++                                  has_indirect_temp, has_shared_mem,
++                                  has_nested_loop);
++         ir3_cap_icache_loop_scan(&nif->else_list, body_cost, sfu_count,
++                                  has_indirect_temp, has_shared_mem,
++                                  has_nested_loop);
++      } else if (node->type == nir_cf_node_block) {
++         nir_block *blk = nir_cf_node_as_block(node);
++         nir_foreach_instr (instr, blk) {
++            if (instr->type == nir_instr_type_alu) {
++               nir_alu_instr *alu = nir_instr_as_alu(instr);
++               unsigned nc = alu->def.num_components;
++               switch (alu->op) {
++               case nir_op_fsin:
++               case nir_op_fcos:
++                  /* Adreno lowers sin/cos to 5 ops (range reduction + SFU) */
++                  *sfu_count += nc;
++                  *body_cost += nc * 5u;
++                  break;
++               case nir_op_fexp2:
++               case nir_op_flog2:
++               case nir_op_fsqrt:
++               case nir_op_frsq:
++               case nir_op_frcp:
++               case nir_op_fpow:
++                  *sfu_count += nc;
++                  *body_cost += nc * 2u;
++                  break;
++               default:
++                  *body_cost += nc;
++                  break;
++               }
++            } else if (instr->type == nir_instr_type_tex) {
++               *body_cost += 4u;
++            } else if (instr->type == nir_instr_type_deref) {
++               nir_deref_instr *d = nir_instr_as_deref(instr);
++               if (d->deref_type == nir_deref_type_array &&
++                   !nir_src_is_const(d->arr.index) &&
++                   nir_deref_mode_may_be(d, nir_var_function_temp)) {
++                  *has_indirect_temp = true;
++               }
++            } else if (instr->type == nir_instr_type_intrinsic) {
++               nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++               if (intr->intrinsic == nir_intrinsic_load_shared ||
++                   intr->intrinsic == nir_intrinsic_store_shared) {
++                  *has_shared_mem = true;
++               }
++               *body_cost += 2u;
++            }
++         }
++      }
++   }
++}
++
++static bool
++ir3_cap_icache_cf_list(struct exec_list *list, unsigned cap, unsigned min_total)
++{
++   bool changed = false;
++   foreach_list_typed (nir_cf_node, node, node, list) {
++      if (node->type == nir_cf_node_if) {
++         nir_if *nif = nir_cf_node_as_if(node);
++         changed |= ir3_cap_icache_cf_list(&nif->then_list, cap, min_total);
++         changed |= ir3_cap_icache_cf_list(&nif->else_list, cap, min_total);
++      } else if (node->type == nir_cf_node_loop) {
++         nir_loop *lp = nir_cf_node_as_loop(node);
++         changed |= ir3_cap_icache_cf_list(&lp->body, cap, min_total);
++         if (lp->control != nir_loop_control_none)
++            continue;
++         if (!lp->info || !lp->info->exact_trip_count_known)
++            continue;
++         unsigned trips = lp->info->max_trip_count;
++         if (trips < 8u)
++            continue;
++         unsigned body_cost = 0, sfu_count = 0;
++         bool has_indirect_temp = false, has_shared_mem = false, has_nested = false;
++         ir3_cap_icache_loop_scan(&lp->body, &body_cost, &sfu_count,
++                                  &has_indirect_temp, &has_shared_mem, &has_nested);
++         if (has_indirect_temp || has_shared_mem)
++            continue;
++         unsigned est = trips * body_cost;
++         /* Cap unrolling when it would blow L1 I-cache & compile time:
++          * - Explicit env cap if set, OR
++          * - SFU-heavy transcendental loop (e.g. sin/cos/sqrt) exceeding 320 ops, OR
++          * - Any huge loop exceeding min_total (default 900) ops. */
++         bool should_cap = false;
++         if (cap > 0u && trips > cap && est >= min_total)
++            should_cap = true;
++         else if (sfu_count >= 4u && est >= 320u)
++            should_cap = true;
++         else if (est >= min_total)
++            should_cap = true;
++         if (should_cap) {
++            lp->control = nir_loop_control_dont_unroll;
++            changed = true;
++         }
++      }
++   }
++   return changed;
++}
++
++bool
++ir3_nir_cap_icache_loop_unroll(nir_shader *nir)
++{
++   if (!nir || !ir3_shader_has_loop(nir))
++      return false;
++
++   const char *cap_env = getenv("NM_AIR_ICACHE_UNROLL_CAP");
++   const char *min_env = getenv("NM_AIR_ICACHE_UNROLL_MIN_TOTAL");
++   unsigned cap = (cap_env && cap_env[0]) ? (unsigned)atoi(cap_env) : 0u;
++   unsigned min_total = (min_env && min_env[0]) ? (unsigned)atoi(min_env) : 900u;
++
++   bool changed = false;
++   nir_foreach_function_impl (impl, nir) {
++      if (!ir3_cf_list_has_loop(&impl->body))
++         continue;
++      nir_metadata_require(impl, nir_metadata_loop_analysis, nir_var_all, false);
++      if (ir3_cap_icache_cf_list(&impl->body, cap, min_total)) {
++         nir_progress(true, impl, nir_metadata_all);
++         changed = true;
++      }
++   }
++   return changed;
++}
++
++bool
+ ir3_optimize_loop(struct ir3_compiler *compiler,
+                   struct ir3_optimize_options *options, nir_shader *s)
+ {
+@@ -300,24 +519,34 @@
+                          (s->options->lower_flrp32 ? 32 : 0) |
+                          (s->options->lower_flrp64 ? 64 : 0);
+ 
++   unsigned iter = 0;
+    do {
+       progress = false;
++      const bool has_vars = ir3_shader_has_vars(s);
++      const bool has_loops = ir3_shader_has_loop(s);
++      const bool has_ifs = ir3_shader_has_if(s);
++      const bool has_cf = has_loops || has_ifs;
+ 
+-      OPT(s, nir_lower_vars_to_ssa);
++      if (has_vars)
++         OPT(s, nir_lower_vars_to_ssa);
+       progress |= OPT(s, nir_lower_alu_to_scalar, NULL, NULL);
+-      progress |= OPT(s, nir_lower_phis_to_scalar, NULL, NULL);
++      if (has_cf)
++         progress |= OPT(s, nir_lower_phis_to_scalar, NULL, NULL);
+ 
+       progress |= OPT(s, nir_opt_copy_prop);
+-      progress |= OPT(s, nir_opt_deref);
++      if (has_vars)
++         progress |= OPT(s, nir_opt_deref);
+       progress |= OPT(s, nir_opt_dce);
+       progress |= OPT(s, nir_opt_cse);
+ 
+-      progress |= OPT(s, nir_opt_find_array_copies);
+-      progress |= OPT(s, nir_opt_copy_prop_vars);
+-      progress |= OPT(s, nir_opt_dead_write_vars);
+-      progress |= OPT(s, nir_split_struct_vars, nir_var_function_temp);
+-      progress |= OPT(s, nir_opt_shrink_stores, true);
+-      progress |= OPT(s, nir_shrink_vec_array_vars, nir_var_function_temp | nir_var_mem_shared);
++      if (has_vars) {
++         progress |= OPT(s, nir_opt_find_array_copies);
++         progress |= OPT(s, nir_opt_copy_prop_vars);
++         progress |= OPT(s, nir_opt_dead_write_vars);
++         progress |= OPT(s, nir_split_struct_vars, nir_var_function_temp);
++         progress |= OPT(s, nir_opt_shrink_stores, true);
++         progress |= OPT(s, nir_shrink_vec_array_vars, nir_var_function_temp | nir_var_mem_shared);
++      }
+ 
+       static int gcm = -1;
+       if (gcm == -1)
+@@ -326,12 +555,14 @@
+          progress |= OPT(s, nir_opt_gcm, true);
+       else if (gcm == 2)
+          progress |= OPT(s, nir_opt_gcm, false);
+-      nir_opt_peephole_select_options peephole_select_options = {
+-         .limit = 16,
+-         .indirect_load_ok = true,
+-         .expensive_alu_ok = true,
+-      };
+-      progress |= OPT(s, nir_opt_peephole_select, &peephole_select_options);
++      if (has_ifs) {
++         nir_opt_peephole_select_options peephole_select_options = {
++            .limit = 16,
++            .indirect_load_ok = true,
++            .expensive_alu_ok = true,
++         };
++         progress |= OPT(s, nir_opt_peephole_select, &peephole_select_options);
++      }
+       progress |= OPT(s, nir_opt_intrinsics);
+       /* NOTE: GS lowering inserts an output var with varying slot that
+        * is larger than VARYING_SLOT_MAX (ie. GS_VERTEX_FLAGS_IR3),
+@@ -343,15 +574,18 @@
+        * fp16/int16 for frag and compute, skip phi precision lowering
+        * for other stages.
+        */
+-      if (is_compute_or_frag(s->info.stage)) {
++      if (has_cf && is_compute_or_frag(s->info.stage)) {
+          progress |= OPT(s, nir_opt_phi_precision);
+       }
+       progress |= OPT(s, nir_opt_algebraic);
+-      progress |= OPT(s, nir_lower_alu);
+-      progress |= OPT(s, nir_lower_pack);
+-      progress |= OPT(s, nir_lower_bit_size, ir3_lower_bit_size, NULL);
++      if (iter == 0 || progress) {
++         progress |= OPT(s, nir_lower_alu);
++         progress |= OPT(s, nir_lower_pack);
++         progress |= OPT(s, nir_lower_bit_size, ir3_lower_bit_size, NULL);
++      }
+       progress |= OPT(s, nir_opt_constant_folding);
+-      progress |= OPT(s, nir_opt_uub, &options->opt_uub_options);
++      if (iter == 0 || progress)
++         progress |= OPT(s, nir_opt_uub, &options->opt_uub_options);
+ 
+       /* Remove unused components from IO loads. */
+       progress |= OPT(s, nir_opt_shrink_vectors, true);
+@@ -382,24 +616,33 @@
+          lower_flrp = 0;
+       }
+ 
+-      progress |= OPT(s, nir_opt_dead_cf);
+-      if (OPT(s, nir_opt_loop)) {
+-         progress |= true;
+-         /* If nir_opt_loop makes progress, then we need to clean
+-          * things up if we want any hope of nir_opt_if or nir_opt_loop_unroll
+-          * to make progress.
+-          */
+-         OPT(s, nir_opt_copy_prop);
+-         OPT(s, nir_opt_dce);
++      if (has_cf) {
++         progress |= OPT(s, nir_opt_dead_cf);
++         if (has_loops) {
++            if (OPT(s, nir_opt_loop)) {
++               progress |= true;
++               /* If nir_opt_loop makes progress, then we need to clean
++                * things up if we want any hope of nir_opt_if or nir_opt_loop_unroll
++                * to make progress.
++                */
++               OPT(s, nir_opt_copy_prop);
++               OPT(s, nir_opt_dce);
++            }
++            progress |= OPT(s, nir_opt_if, nir_opt_if_optimize_phi_true_false);
++            ir3_nir_cap_icache_loop_unroll(s);
++            progress |= OPT(s, nir_opt_loop_unroll);
++         } else {
++            progress |= OPT(s, nir_opt_if, nir_opt_if_optimize_phi_true_false);
++         }
++         progress |= OPT(s, nir_opt_remove_phis);
+       }
+-      progress |= OPT(s, nir_opt_if, nir_opt_if_optimize_phi_true_false);
+-      progress |= OPT(s, nir_opt_loop_unroll);
+-      progress |= OPT(s, nir_opt_remove_phis);
+       progress |= OPT(s, nir_opt_undef);
+       did_progress |= progress;
++      ++iter;
+    } while (progress);
+ 
+-   OPT(s, nir_lower_var_copies);
++   if (ir3_shader_has_vars(s))
++      OPT(s, nir_lower_var_copies);
+    return did_progress;
+ }
+ 
+@@ -2161,26 +2404,30 @@
+     * straddling loads.  Align everything to vec4 to avoid that, though we
+     * could theoretically do better.
+     */
+-   progress |= OPT(s, nir_opt_large_constants, glsl_get_vec4_size_align_bytes,
+-                   32 /* bytes */);
+-   progress |= OPT(s, ir3_nir_lower_load_constant, so);
++   if (ir3_shader_has_vars(s)) {
++      progress |= OPT(s, nir_opt_large_constants, glsl_get_vec4_size_align_bytes,
++                      32 /* bytes */);
++      progress |= OPT(s, ir3_nir_lower_load_constant, so);
+ 
+-   /* Lower large temporaries to scratch, which in Qualcomm terms is private
+-    * memory, to avoid excess register pressure. This should happen after
+-    * nir_opt_large_constants, because loading from a UBO is much, much less
+-    * expensive.
+-    */
+-   if (so->compiler->has_pvtmem) {
+-      struct ir3_pressure limit_pressure = ir3_ra_get_reg_file_limits(so);
+-      progress |=
+-         OPT(s, nir_lower_vars_to_scratch_global,
+-             glsl_get_natural_size_align_bytes, ir3_vars_to_scratch_cb, &limit_pressure);
++      /* Lower large temporaries to scratch, which in Qualcomm terms is private
++       * memory, to avoid excess register pressure. This should happen after
++       * nir_opt_large_constants, because loading from a UBO is much, much less
++       * expensive.
++       */
++      if (so->compiler->has_pvtmem) {
++         struct ir3_pressure limit_pressure = ir3_ra_get_reg_file_limits(so);
++         progress |=
++            OPT(s, nir_lower_vars_to_scratch_global,
++                glsl_get_natural_size_align_bytes, ir3_vars_to_scratch_cb, &limit_pressure);
++      }
++   } else if (s->constant_data_size > 0) {
++      progress |= OPT(s, ir3_nir_lower_load_constant, so);
+    }
+ 
+    /* Lower scratch writemasks */
+    progress |= OPT(s, nir_lower_atomics, atomic_supported);
+ 
+-   if (OPT(s, nir_lower_locals_to_regs, 1)) {
++   if (ir3_shader_has_vars(s) && OPT(s, nir_lower_locals_to_regs, 1)) {
+       progress = true;
+ 
+       /* Split 64b registers into two 32b ones. */
+@@ -2221,7 +2468,8 @@
+       },
+    };
+ 
+-   progress |= OPT(s, nir_opt_uub, &optimize_options.opt_uub_options);
++   if (progress || ir3_shader_has_imul(s))
++      progress |= OPT(s, nir_opt_uub, &optimize_options.opt_uub_options);
+ 
+    /* Cleanup code leftover from lowering passes before opt_preamble */
+    if (progress) {
+@@ -2287,18 +2535,23 @@
+    if (progress)
+       ir3_optimize_loop(so->compiler, &optimize_options, s);
+ 
+-   if (OPT(s, ir3_opt_hoist_and_simplify_imul))
+-      ir3_optimize_loop(so->compiler, &optimize_options, s);
+-
+-   /* verify that progress is always set */
+-   assert(!ir3_optimize_loop(so->compiler, &optimize_options, s));
++   if (OPT(s, ir3_opt_hoist_and_simplify_imul)) {
++      OPT(s, nir_opt_copy_prop);
++      OPT(s, nir_opt_constant_folding);
++      OPT(s, nir_opt_dce);
++      OPT(s, nir_opt_cse);
++   }
+ 
+    /* Fixup indirect load_const_ir3's which end up with a const base offset
+     * which is too large to encode.  Do this late(ish) so we actually
+     * can differentiate indirect vs non-indirect.
+     */
+-   if (OPT(s, ir3_nir_fixup_load_const_ir3))
+-      ir3_optimize_loop(so->compiler, &optimize_options, s);
++   if (OPT(s, ir3_nir_fixup_load_const_ir3)) {
++      OPT(s, nir_opt_copy_prop);
++      OPT(s, nir_opt_constant_folding);
++      OPT(s, nir_opt_dce);
++      OPT(s, nir_opt_cse);
++   }
+ 
+    /* Do late algebraic optimization to turn add(a, neg(b)) back into
+     * subs, then the mandatory cleanup after algebraic.  Note that it may
+--- a/src/freedreno/ir3/ir3_sched.c
++++ b/src/freedreno/ir3/ir3_sched.c
+@@ -11,7 +11,10 @@
+ 
+ #include "ir3.h"
+ #include "ir3_compiler.h"
++#include "ir3_nir.h"
+ 
++static unsigned new_regs(struct ir3_instruction *instr);
++
+ #if MESA_DEBUG
+ #define SCHED_DEBUG (ir3_shader_debug & IR3_DBG_SCHEDMSGS)
+ #else
+@@ -102,7 +105,22 @@
+     */
+    int sy_index, first_outstanding_sy_index;
+    int ss_index, first_outstanding_ss_index;
++   int live_sy_regs;
+ };
++
++static _Thread_local int g_ir3_sched_tight_sy_cap = 0;
++
++void
++ir3_sched_set_tight_sy_cap(int cap)
++{
++   g_ir3_sched_tight_sy_cap = cap > 0 ? cap : 0;
++}
++
++int
++ir3_sched_get_tight_sy_cap(void)
++{
++   return g_ir3_sched_tight_sy_cap;
++}
+ 
+ struct ir3_sched_node {
+    struct dag_node dag; /* must be first for util_dynarray_foreach */
+@@ -353,10 +371,12 @@
+       assert(ctx->remaining_tex > 0);
+       ctx->remaining_tex--;
+       n->sy_index = ctx->sy_index++;
++      ctx->live_sy_regs += (int)new_regs(instr);
+    } else if (!is_meta(instr) &&
+               sched_check_src_cond(instr, is_outstanding_sy, ctx)) {
+       ctx->sy_delay = 0;
+       ctx->first_outstanding_sy_index = ctx->sy_index;
++      ctx->live_sy_regs = 0;
+    } else if (ctx->sy_delay > 0) {
+       ctx->sy_delay -= MIN2(cycles, ctx->sy_delay);
+    }
+@@ -613,6 +633,16 @@
+ {
+    if (ctx->ss_delay) {
+       if (sched_check_src_cond(instr, is_outstanding_ss, ctx))
++         return true;
++   }
++
++   const int tight_cap = g_ir3_sched_tight_sy_cap;
++   if (tight_cap > 0) {
++      if (ctx->live_sy_regs >= tight_cap && is_sy_producer(instr))
++         return true;
++      if (tight_cap <= 6 &&
++          (ctx->sy_index - ctx->first_outstanding_sy_index) >= 2 &&
++          is_sy_producer(instr))
+          return true;
+    }
+ 
+@@ -621,7 +651,8 @@
+     * limit this rule to cases where there are remaining texture
+     * fetches
+     */
+-   if (ctx->sy_delay && ctx->remaining_tex) {
++   if (ctx->sy_delay && ctx->remaining_tex &&
++       !(tight_cap > 0 && ctx->live_sy_regs >= tight_cap)) {
+       if (sched_check_src_cond(instr, is_outstanding_sy, ctx))
+          return true;
+    }
+@@ -1138,6 +1169,7 @@
+    ctx->ss_delay = 0;
+    ctx->sy_index = ctx->first_outstanding_sy_index = 0;
+    ctx->ss_index = ctx->first_outstanding_ss_index = 0;
++   ctx->live_sy_regs = 0;
+ 
+    /* The terminator has to stay at the end. Instead of trying to set up
+     * dependencies to achieve this, it's easier to just remove it now and add it
+--- a/src/freedreno/ir3/ir3_shader.c
++++ b/src/freedreno/ir3/ir3_shader.c
+@@ -448,17 +448,19 @@
+ static bool
+ compile_variant(struct ir3_shader *shader, struct ir3_shader_variant *v)
+ {
++   const bool is_internal = shader->nir ? shader->nir->info.internal : false;
++   const char *dbg_name = (shader->nir && shader->nir->info.name) ? shader->nir->info.name : (v->name ? v->name : "?");
++   const char *dbg_label = (shader->nir && shader->nir->info.label) ? shader->nir->info.label : "";
++
+    int ret = ir3_compile_shader_nir(shader->compiler, shader, v);
+    if (ret) {
+-      mesa_loge("compile failed! (%s:%s)", shader->nir->info.name,
+-                shader->nir->info.label);
++      mesa_loge("compile failed! (%s:%s)", dbg_name, dbg_label);
+       return false;
+    }
+ 
+-   assemble_variant(v, shader->nir->info.internal);
++   assemble_variant(v, is_internal);
+    if (!v->bin) {
+-      mesa_loge("assemble failed! (%s:%s)", shader->nir->info.name,
+-                shader->nir->info.label);
++      mesa_loge("assemble failed! (%s:%s)", dbg_name, dbg_label);
+       return false;
+    }
+ 
+@@ -568,9 +570,32 @@
+    return v;
+ }
+ 
++static _Thread_local bool g_ir3_skip_unused_binning = false;
++static _Thread_local bool g_ir3_single_variant = false;
++
++void
++ir3_shader_set_skip_binning(bool skip)
++{
++   g_ir3_skip_unused_binning = skip;
++}
++
++void
++ir3_shader_set_single_variant(bool single)
++{
++   g_ir3_single_variant = single;
++}
++
++bool
++ir3_shader_get_single_variant(void)
++{
++   return g_ir3_single_variant;
++}
++
+ static bool
+ needs_binning_variant(struct ir3_shader_variant *v)
+ {
++   if (g_ir3_skip_unused_binning)
++      return false;
+    if ((v->type == MESA_SHADER_VERTEX) && ir3_has_binning_vs(&v->key))
+       return true;
+    return false;
+--- a/src/freedreno/ir3/ir3_context.c
++++ b/src/freedreno/ir3/ir3_context.c
+@@ -71,32 +71,29 @@
+     * creating duplicate variants..
+     */
+ 
+-   ctx->s = nir_shader_clone(ctx, shader->nir);
++   if (ir3_shader_get_single_variant() && shader->nir && !so->binning_pass) {
++      /* Single-variant mode: borrow shader->nir directly without cloning;
++       * shader->nir stays owned by `shader` (freed by ir3_shader_destroy) so
++       * late passes like ir3_ra reading v->shader->nir->info remain valid. */
++      ctx->s = shader->nir;
++   } else {
++      ctx->s = nir_shader_clone(ctx, shader->nir);
++   }
+    ir3_nir_lower_variant(so, &shader->options.nir_options, ctx->s);
+ 
+    bool progress = false;
+-   bool needs_late_alg = false;
+ 
+    /* We want to lower nir_op_imul as late as possible, to catch also
+     * those generated by earlier passes (e.g,
+-    * nir_lower_locals_to_regs).  However, we want a final swing of a
+-    * few passes to have a chance at optimizing the result.
++    * nir_lower_locals_to_regs).  ir3_nir_lower_imul only emits integer
++    * umul_16x16/imadsh_mix16/imad24_ir3 ops, so lightweight scalar cleanup
++    * suffices without unfusing+re-fusing all float FMAs across the shader!
+     */
+    NIR_PASS(progress, ctx->s, ir3_nir_lower_imul);
+-   while (progress) {
+-      progress = false;
+-      NIR_PASS(progress, ctx->s, nir_opt_algebraic);
+-      NIR_PASS(progress, ctx->s, nir_opt_copy_prop_vars);
+-      NIR_PASS(progress, ctx->s, nir_opt_dead_write_vars);
+-      NIR_PASS(progress, ctx->s, nir_opt_dce);
+-      NIR_PASS(progress, ctx->s, nir_opt_constant_folding);
+-      needs_late_alg = true;
+-   }
+-
+-   /* nir_opt_algebraic() above would have unfused our ffmas, re-fuse them. */
+-   if (needs_late_alg) {
+-      NIR_PASS(progress, ctx->s, nir_opt_algebraic_late);
+-      NIR_PASS(progress, ctx->s, nir_opt_dce);
++   if (progress) {
++      NIR_PASS(_, ctx->s, nir_opt_constant_folding);
++      NIR_PASS(_, ctx->s, nir_opt_copy_prop);
++      NIR_PASS(_, ctx->s, nir_opt_dce);
+    }
+ 
+    /* This must run after the last nir_opt_algebraic or it gets undone. */

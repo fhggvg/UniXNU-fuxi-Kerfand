@@ -1313,6 +1313,12 @@ hakios_passcode_init(void)
 		int token;
 		notify_register_dispatch(CHANGED_NOTE, &token, dispatch_get_main_queue(), ^(int t) { changed(); });
 		if (in_sb) {
+			static int fpUnlockToken = -1;
+			notify_register_dispatch("com.fuxi.fp.unlock", &fpUnlockToken, dispatch_get_main_queue(), ^(__unused int t) {
+				if (EnablePasscodeUnlockByFace(YES)) {
+					say("unlocked via optical Touch ID (com.fuxi.fp.unlock)");
+				}
+			});
 			dispatch_async(dispatch_get_main_queue(), ^{    /* SpringBoard is up: "first unlock" told if iOS waits for it */
 				was_on = on();
 				if (was_on) keybag_changed();
