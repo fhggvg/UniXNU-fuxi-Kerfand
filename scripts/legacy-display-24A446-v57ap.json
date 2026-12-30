@@ -1692,6 +1692,7 @@
   "masks": 984,
   "options": 996,
   "dims": 1008,
+  "swap_info_a": 912,
   "surfaces": 2944,
   "next": 3384,
   "prev": 3392
