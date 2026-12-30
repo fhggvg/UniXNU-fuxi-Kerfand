@@ -30,17 +30,12 @@ static void test_xo_tier(void)
 static void test_gpu_thermal_and_dcvs(void)
 {
     /* Single-source-of-truth GpuDcvsPolicy.h: MiCode kalama-thermal.dtsi gpuss-0..7 (95 C / 5 C hyst). */
-    const ShengGpuDcvsConfig base = sheng_gpu_dcvs_make_config(3u, 6u, 400u, 95u, 5u);
+    const ShengGpuDcvsConfig base = sheng_gpu_dcvs_make_config(3u, 95u, 5u);
     ShengGpuDcvsConfig eff = sheng_gpu_dcvs_effective_config(&base, SHENG_GPU_PM_AUTO, false, 0u);
     assert(eff.max_mc == 95000 && eff.hyst_mc == 5000 && eff.max_level == 8u && eff.thermal_floor == 1u);
 
-    ShengGpuDcvsState st = {0u, false, 0u};
-    ShengGpuDcvsInput in = {
-        .cur = 8u, .hold = 0u, .span_active = 1u, .active = true, .busy_active = true,
-        .sum_busy = 14000000ull, .sum_ns = 16000000ull, .need_mhz = 680u, .peak_mhz = 680u,
-        .run_ns = 0ull, .quiet_ns = 0ull,
-        .touch_active = false, .boost_mhz = 0u, .gpu_mc = 89000
-    };
+    ShengGpuDcvsState st = {false, 0u};
+    ShengGpuDcvsInput in = { .cur = 8u, .want = 8u, .boost_mhz = 0u, .gpu_mc = 89000 };
     /* Normal SM8550 gaming equilibrium (89 C): zero premature throttling (full L8 = 680 MHz). */
     ShengGpuDcvsDecision d = sheng_gpu_dcvs_decide(&eff, &in, &st);
     assert(d.want == 8u && !d.warm_capped && !d.cooling_sample);
@@ -64,7 +59,6 @@ static void test_gpu_thermal_and_dcvs(void)
     /* xo-therm limits the GPU to 348 MHz. */
     ShengGpuDcvsConfig eff_xo = sheng_gpu_dcvs_effective_config(&base, SHENG_GPU_PM_AUTO, false, 1u);
     in.gpu_mc = 70000;
-    in.touch_active = true;
     d = sheng_gpu_dcvs_decide(&eff_xo, &in, &st);
     assert(d.want == 3u);
 }

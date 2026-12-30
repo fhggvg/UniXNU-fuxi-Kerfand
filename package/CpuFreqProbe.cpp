@@ -67,7 +67,6 @@ volatile uint32_t native_cpufreq_ramp[9];
 struct native_cpufreq_rec {uint64_t abs; uint16_t vote_mhz[3], state_mhz[3], busy_pm[3]; uint16_t flags; uint32_t reserved;};
 struct native_cpufreq_rec *native_cpufreq_ring;
 volatile uint32_t native_cpufreq_count;
-volatile uint32_t sheng_bright_save = 0u;
 extern volatile uint32_t native_adreno_method_stats[22][4] __attribute__((weak_import));
 uint32_t native_adreno_submit_count(void) __attribute__((weak_import));
 uint32_t fuxi_mm_rail_clients_mask(void) __attribute__((weak_import));
@@ -1035,16 +1034,8 @@ extern "C" int sheng_cpufreq_clocks_text(char *out, size_t capacity, int clear) 
     return at;
 }
 
-extern "C" int sheng_cpufreq_bright_save_control(int set, int value) {
-    if (gMode < 4) return -1;
-    if (!set) return (int)__atomic_load_n(&sheng_bright_save, __ATOMIC_ACQUIRE);
-    if (value < 0 || value > 1) return -2;
-    __atomic_store_n(&sheng_bright_save, (uint32_t)value, __ATOMIC_RELEASE);
-    return 0;
-}
-
 extern "C" void sheng_cpufreq_probe(void) {
-    unsigned mode = 0, capMHz = 0, minMHz = 0, boostEn = 0, memBcmEn = 1, skinLimit = 0, brightSave = 1;
+    unsigned mode = 0, capMHz = 0, minMHz = 0, boostEn = 0, memBcmEn = 1, skinLimit = 0;
     PE_parse_boot_argn("cpufreq", &mode, sizeof(mode));
     PE_parse_boot_argn("cpufreq-cap", &capMHz, sizeof(capMHz));
     PE_parse_boot_argn("cpufreq-min", &minMHz, sizeof(minMHz));
@@ -1052,10 +1043,6 @@ extern "C" void sheng_cpufreq_probe(void) {
     PE_parse_boot_argn("cpufreq-mem-bcm", &memBcmEn, sizeof(memBcmEn));
     static const char kArgSkin[] CF_RO_CONST = "cpufreq-skin";
     PE_parse_boot_argn(kArgSkin, &skinLimit, sizeof(skinLimit));
-    // Read by the GPU governor (GpuPowerProbe.cpp).
-    static const char kArgBrightSave[] CF_RO_CONST = "cpufreq-bright-save";
-    PE_parse_boot_argn(kArgBrightSave, &brightSave, sizeof(brightSave));
-    __atomic_store_n(&sheng_bright_save, brightSave != 0 ? 1u : 0u, __ATOMIC_RELEASE);
     gLastAwdlPanelOff = 0u;
     gFloorKHz = minMHz * 1000;
     gBoostEnabled = (boostEn != 0);

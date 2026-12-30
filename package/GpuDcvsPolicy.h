@@ -9,7 +9,6 @@
 
 enum {
     SHENG_GPU_TOP = 8u,
-    SHENG_GPU_SPAN_MAX = 8u,
     SHENG_GPU_THERMAL_GROUP_GPU = 4u,
     SHENG_GPU_THERMAL_NONE = (-2147483647 - 1),
     SHENG_GPU_PM_AUTO = 0u,
@@ -17,9 +16,6 @@ enum {
     SHENG_GPU_PM_HIGH_POWER = 2u
 };
 
-/* Upstream Linux drivers/gpu/drm/msm/msm_gpu_devfreq.c (.polling_ms = 50):
- * a single sample >= 50 ms already covers a full devfreq evaluation window. */
-#define SHENG_GPU_POLL_WINDOW_NS 50000000ull
 #ifdef __APPLE__
 #define SHENG_GPU_RO_CONST __attribute__((section("__DATA_CONST,__const")))
 #else
@@ -29,11 +25,9 @@ enum {
 static const uint32_t sheng_gpu_mhz[SHENG_GPU_TOP + 1u] SHENG_GPU_RO_CONST = {0u, 220u, 295u, 348u, 401u, 475u, 550u, 615u, 680u};
 
 typedef struct {
-    unsigned floor;             /* Idle floor OPP index [1..SHENG_GPU_TOP], default 3 (348 MHz) */
-    unsigned active_floor;      /* Active floor OPP index [floor..SHENG_GPU_TOP], default 6 (550 MHz) */
-    unsigned max_level;         /* Software ceiling OPP index [floor..SHENG_GPU_TOP], default SHENG_GPU_TOP (8) */
-    uint64_t idle_ns;           /* Quiet span before dropping to floor, default 400 ms */
-    bool allow_boost;           /* Enable touch & wake boosts (false in LowPower / PanelOff) */
+    unsigned floor;             /* Lowest OPP index [1..SHENG_GPU_TOP], default 1 (220 MHz) */
+    unsigned max_level;         /* Highest OPP index [floor..SHENG_GPU_TOP] */
+    bool allow_boost;           /* Boosts for late frames and after a pause (false in LowPower / PanelOff) */
     int32_t max_mc;             /* GPU cooldown threshold (millidegrees C), default 95000 (95 C) */
     int32_t hyst_mc;            /* Thermal ramp band below max_mc (millidegrees C), default 5000 (5 C -> 90..95 C) */
     unsigned thermal_floor;     /* Lowest OPP thermal cooldown may drop to [1..floor] */
@@ -41,32 +35,20 @@ typedef struct {
 
 typedef struct {
     unsigned cur;
-    unsigned hold;
-    unsigned span_active;
-    bool active;
-    bool busy_active;
-    uint64_t sum_busy;
-    uint64_t sum_ns;
-    uint64_t need_mhz;
-    uint64_t peak_mhz;
-    uint64_t run_ns;
-    uint64_t quiet_ns;
-    bool touch_active;
+    unsigned want;              /* the governor's level */
     uint32_t boost_mhz;         /* lowest frequency while a boost holds (msm_devfreq_boost), 0 without one */
     int32_t gpu_mc;
-    unsigned stock_want;        /* level of a standard governor (GpuPowerProbe.cpp GpuTz, GpuDevfreq), 0 without one */
 } ShengGpuDcvsInput;
 
 typedef struct {
-    unsigned down;
     bool cooling;
     uint8_t warm_cap;
 } ShengGpuDcvsState;
 
+/* Reasons of a level: 1 the governor's, 3 a temperature limit, 6 a boost, 7 the lowest level. */
 typedef struct {
     unsigned want;
     unsigned reason;
-    bool rested;
     bool warm_capped;
     bool cooling_sample;
 } ShengGpuDcvsDecision;
@@ -78,122 +60,46 @@ static inline unsigned sheng_gpu_level_for(uint64_t mhz)
     return l;
 }
 
-static inline ShengGpuDcvsConfig sheng_gpu_dcvs_make_config(
-    unsigned floor,
-    unsigned active_floor,
-    unsigned idle_ms,
-    unsigned max_c,
-    unsigned hyst_c)
+/* The governor of the Linux msm driver (drivers/gpu/drm/msm/msm_gpu_devfreq.c: simple_ondemand, .polling_ms 50, upthreshold 50,
+ * downdifferential 10; drivers/devfreq/governor_simpleondemand.c): above 50 % load the highest frequency, above 40 % the present one,
+ * otherwise the lowest that gives at most 45 %. */
+#define SHENG_GPU_POLL_NS 50000000ull
+enum { SHENG_GPU_UP_THRESHOLD = 50, SHENG_GPU_DOWN_DIFFERENTIAL = 10 };
+typedef struct {
+    uint64_t busy_ns, ns;       /* since the last decision */
+    uint32_t busy_pm;           /* the load it was made on, per mille */
+} ShengGpuDevfreq;
+
+static inline unsigned sheng_gpu_devfreq_update(ShengGpuDevfreq *d, unsigned cur, uint64_t ns, uint64_t busy_ns)
+{
+    d->ns += ns;
+    d->busy_ns += busy_ns;
+    if (d->ns < SHENG_GPU_POLL_NS) return cur;
+    const uint64_t busy = d->busy_ns / 1000u, total = d->ns / 1000u;
+    const uint64_t target = total * (SHENG_GPU_UP_THRESHOLD - SHENG_GPU_DOWN_DIFFERENTIAL / 2);
+    d->busy_ns = d->ns = 0u;
+    d->busy_pm = (uint32_t)(busy * 1000u / total);
+    if (busy * 100u > total * SHENG_GPU_UP_THRESHOLD) return SHENG_GPU_TOP;
+    if (busy * 100u > total * (SHENG_GPU_UP_THRESHOLD - SHENG_GPU_DOWN_DIFFERENTIAL)) return cur;
+    return sheng_gpu_level_for((busy * sheng_gpu_mhz[cur] * 100u + target - 1u) / target);
+}
+
+static inline ShengGpuDcvsConfig sheng_gpu_dcvs_make_config(unsigned floor, unsigned max_c, unsigned hyst_c)
 {
     ShengGpuDcvsConfig cfg;
     if (floor < 1u) floor = 1u;
     if (floor > SHENG_GPU_TOP) floor = SHENG_GPU_TOP;
-    if (active_floor < floor) active_floor = floor;
-    if (active_floor > SHENG_GPU_TOP) active_floor = SHENG_GPU_TOP;
-    if (idle_ms < 80u) idle_ms = 80u;
-    if (idle_ms > 5000u) idle_ms = 5000u;
     if (max_c < 70u) max_c = 70u;
     if (max_c > 105u) max_c = 105u;
     if (hyst_c < 2u) hyst_c = 2u;
     if (hyst_c >= max_c - 50u) hyst_c = 5u;
     cfg.floor = floor;
-    cfg.active_floor = active_floor;
     cfg.max_level = SHENG_GPU_TOP;
-    cfg.idle_ns = (uint64_t)idle_ms * 1000000ull;
     cfg.allow_boost = true;
     cfg.max_mc = (int32_t)max_c * 1000;
     cfg.hyst_mc = (int32_t)hyst_c * 1000;
     cfg.thermal_floor = floor;
     return cfg;
-}
-
-typedef struct {
-    uint64_t busy[SHENG_GPU_SPAN_MAX];
-    uint64_t ns[SHENG_GPU_SPAN_MAX];
-    uint64_t work[SHENG_GPU_SPAN_MAX];
-    unsigned span;
-    unsigned at;
-    unsigned active_mask;
-} ShengGpuDcvsSpan;
-
-typedef struct {
-    uint64_t sum_busy;
-    uint64_t sum_ns;
-    uint64_t sum_work;
-    uint64_t need_mhz;
-    uint32_t busy_pm;
-    unsigned span_active;
-} ShengGpuDcvsSpanSample;
-
-static inline void sheng_gpu_dcvs_span_reset(ShengGpuDcvsSpan *s)
-{
-    if (!s) return;
-    for (unsigned i = 0u; i < SHENG_GPU_SPAN_MAX; ++i) {
-        s->busy[i] = 0ull;
-        s->ns[i] = 0ull;
-        s->work[i] = 0ull;
-    }
-    s->at = 0u;
-    s->active_mask = 0u;
-}
-
-static inline void sheng_gpu_dcvs_span_init(ShengGpuDcvsSpan *s, unsigned span)
-{
-    if (!s) return;
-    if (span < 1u) span = 1u;
-    if (span > SHENG_GPU_SPAN_MAX) span = SHENG_GPU_SPAN_MAX;
-    s->span = span;
-    sheng_gpu_dcvs_span_reset(s);
-}
-
-/* Record one GPU busy sample into the rolling span window (msm_gpu_devfreq .polling_ms = 50 parity).
- * When a single sample already spans >= 50 ms (e.g. 100 ms idle-floor poll), clear prior stale slots
- * and active_mask before recording so a burst is judged directly against the 50% busy formula
- * (need = sum_work * 2 / sum_ns) instead of being diluted 3x-7x across prior 100 ms idle sleeps.
- * Likewise, clear any prior >= 50 ms slow-poll slot when resuming fast (< 50 ms) polling. */
-static inline ShengGpuDcvsSpanSample sheng_gpu_dcvs_span_record(
-    ShengGpuDcvsSpan *s,
-    uint64_t busy_ns,
-    uint64_t ns,
-    uint32_t cur_mhz,
-    bool active)
-{
-    ShengGpuDcvsSpanSample out = {0ull, 0ull, 0ull, 0ull, 0u, 0u};
-    if (!s || !ns) return out;
-    unsigned span = s->span;
-    if (span < 1u) span = 1u;
-    if (span > SHENG_GPU_SPAN_MAX) span = SHENG_GPU_SPAN_MAX;
-    s->span = span;
-    if (busy_ns > ns) busy_ns = ns;
-
-    bool clear_prior = (ns >= SHENG_GPU_POLL_WINDOW_NS);
-    if (!clear_prior) {
-        for (unsigned i = 0u; i < span; ++i) {
-            if (s->ns[i] >= SHENG_GPU_POLL_WINDOW_NS) {
-                clear_prior = true;
-                break;
-            }
-        }
-    }
-    if (clear_prior) sheng_gpu_dcvs_span_reset(s);
-
-    s->busy[s->at] = busy_ns;
-    s->ns[s->at] = ns;
-    s->work[s->at] = busy_ns * (uint64_t)cur_mhz;
-    s->at = (s->at + 1u) % span;
-    s->active_mask = ((s->active_mask << 1) | (active ? 1u : 0u)) & ((1u << span) - 1u);
-
-    for (unsigned i = 0u; i < span; ++i) {
-        out.sum_busy += s->busy[i];
-        out.sum_ns += s->ns[i];
-        out.sum_work += s->work[i];
-    }
-    out.span_active = s->active_mask;
-    if (out.sum_ns) {
-        out.busy_pm = (uint32_t)(out.sum_busy * 1000ull / out.sum_ns);
-        out.need_mhz = (out.sum_work * 2ull) / out.sum_ns;
-    }
-    return out;
 }
 
 /* Runtime DCVS config from the boot defaults, the power mode, the panel state and the crystal's temperature tier
@@ -210,18 +116,14 @@ static inline ShengGpuDcvsConfig sheng_gpu_dcvs_effective_config(
 
     if (power_mode == SHENG_GPU_PM_LOW_POWER) {
         cfg.floor = 1u;
-        if (cfg.active_floor > 3u) cfg.active_floor = 3u;
         if (cfg.max_level > 5u) cfg.max_level = 5u;
         cfg.allow_boost = false;
-        if (cfg.idle_ns > 200000000ull) cfg.idle_ns = 200000000ull;
     }
 
     if (panel_off) {
         cfg.floor = 1u;
-        cfg.active_floor = 1u;
         if (cfg.max_level > 3u) cfg.max_level = 3u;
         cfg.allow_boost = false;
-        cfg.idle_ns = 80000000ull;
     }
 
     /* kalama-thermal-overlay.dtsi xo-therm gpu_cdev: from 78 C (hysteresis 8 C) cooling-device = <&msm_gpu 5 THERMAL_NO_LIMIT>,
@@ -231,25 +133,9 @@ static inline ShengGpuDcvsConfig sheng_gpu_dcvs_effective_config(
     if (cfg.floor < 1u) cfg.floor = 1u;
     if (cfg.floor > SHENG_GPU_TOP) cfg.floor = SHENG_GPU_TOP;
     if (cfg.max_level < cfg.floor) cfg.max_level = cfg.floor;
-    if (cfg.active_floor < cfg.floor) cfg.active_floor = cfg.floor;
-    if (cfg.active_floor > cfg.max_level) cfg.active_floor = cfg.max_level;
     if (cfg.thermal_floor < 1u) cfg.thermal_floor = 1u;
     if (cfg.thermal_floor > cfg.floor) cfg.thermal_floor = cfg.floor;
     return cfg;
-}
-
-/* Wave B1 bright-screen desktop idle floor: allows quiet bright desktops to rest at L1 (220 MHz)
- * instead of L3 (348 MHz) when no non-WindowServer GPU renderer is active, keeping active_floor/boosts intact. */
-static inline void sheng_gpu_dcvs_apply_bright_save(
-    ShengGpuDcvsConfig *cfg,
-    uint32_t power_mode,
-    bool panel_off,
-    bool active_gpu_render,
-    bool bright_save)
-{
-    if (!cfg || !bright_save || panel_off || active_gpu_render || power_mode != SHENG_GPU_PM_AUTO) return;
-    if (cfg->floor > 1u) cfg->floor = 1u;
-    if (cfg->thermal_floor > cfg->floor) cfg->thermal_floor = cfg->floor;
 }
 
 static inline unsigned sheng_gpu_dcvs_poll_ms(bool panel_off, bool idle_at_floor, bool trace_perf)
@@ -272,46 +158,11 @@ static inline ShengGpuDcvsDecision sheng_gpu_dcvs_decide(
     const ShengGpuDcvsInput *in,
     ShengGpuDcvsState *st)
 {
-    ShengGpuDcvsDecision out = {in->cur, 0u, false, false, false};
+    ShengGpuDcvsDecision out = {in->want, 1u, false, false};
     const unsigned top = (cfg->max_level >= 1u && cfg->max_level <= SHENG_GPU_TOP) ? cfg->max_level : SHENG_GPU_TOP;
     const unsigned tfloor = (cfg->thermal_floor >= 1u && cfg->thermal_floor <= cfg->floor) ? cfg->thermal_floor : cfg->floor;
-    if (in->stock_want) {
-        out.want = in->stock_want;
-        out.reason = 2u;
-    } else if (in->sum_busy * 100ull >= in->sum_ns * 85ull || in->run_ns >= 50000000ull) {
-        out.want = top;
-        out.reason = 1u;
-    } else if (sheng_gpu_level_for(in->need_mhz * 11ull / 10ull) > in->cur) {
-        out.want = sheng_gpu_level_for(in->need_mhz * 11ull / 10ull);
-        if (out.want > top) out.want = top;
-        out.reason = 2u;
-    } else if (in->span_active) {
-        const unsigned min_active = in->busy_active ? cfg->active_floor : cfg->floor;
-        if (in->cur < min_active) {
-            out.want = min_active;
-            out.reason = 7u;
-        } else if (in->cur > min_active && in->peak_mhz * 10ull <= (uint64_t)sheng_gpu_mhz[in->cur - 1u] * 8ull) {
-            if (++st->down >= 4u + in->hold) {
-                out.want = in->cur - 1u;
-                out.reason = 3u;
-            }
-        } else {
-            st->down = 0u;
-        }
-    } else {
-        if (in->quiet_ns >= cfg->idle_ns) {
-            out.want = cfg->floor;
-            out.reason = 4u;
-            out.rested = true;
-        }
-    }
-
-    if (!in->stock_want && cfg->allow_boost && in->touch_active) {
-        out.want = top;
-        out.reason = 5u;
-    } else if (cfg->allow_boost && in->boost_mhz) {
-        unsigned boost = sheng_gpu_level_for(in->boost_mhz);
-        if (boost > top) boost = top;
+    if (cfg->allow_boost && in->boost_mhz) {
+        const unsigned boost = sheng_gpu_level_for(in->boost_mhz);
         if (out.want < boost) {
             out.want = boost;
             out.reason = 6u;

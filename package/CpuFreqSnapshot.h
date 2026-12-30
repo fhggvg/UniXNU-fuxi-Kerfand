@@ -78,7 +78,6 @@ extern "C" {
 size_t sheng_cpufreq_snapshot_text(char *out, size_t capacity);
 // Copies only the cached LUT under the sampler lock. Returns 0 for a short buffer.
 size_t sheng_cpufreq_lut_snapshot_copy(void *out, size_t capacity);
-int sheng_cpufreq_bright_save_control(int set, int value);
 #ifdef __cplusplus
 }
 #endif
