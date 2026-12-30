@@ -226,7 +226,8 @@ static inline void fuxi_ddr_hot_update(struct fuxi_ddr_hot_state *st, uint32_t s
  *   while a related thread group is active the utilisation is at least that of rtg_boost_freq;
  *   the up and down rate limits are 0 ([boot]), so each window's answer is voted at once.
  * The stock window is 8 ms at 120 Hz and 16 ms at 60 Hz ([perf] Id 0x1094, 2 and 4 ticks of 4 ms). Its governor adds the tasks'
- * predicted demand; the CPU's own demand by the same rule stands in for it: the larger of the last window and the mean of the last
+ * demand, so a CPU has the frequency for a task as soon as it runs there: fuxi_walt_task_khz with the demand the scheduler keeps
+ * (fuxi-walt-demand.patch), next to the CPU's own demand by the same rule: the larger of the last window and the mean of the last
  * five ([src] walt.c update_history, WINDOW_STATS_MAX_RECENT_AVG, RAVG_HIST_SIZE 5). */
 enum { FUXI_WALT_HIST = 5, FUXI_WALT_HISPEED_LOAD_PM = 900 };
 /* [boot] scaling_min_freq and hispeed_freq (chip revision 2), cpufreq_walt.c DEFAULT_*_RTG_BOOST_FREQ. */
@@ -258,6 +259,14 @@ static inline void fuxi_scroll_raise(int32_t skin_mc, uint32_t khz[FUXI_CPU_DOMA
         if (khz[d] && khz[d] < fuxi_scroll_steps[i].khz[d]) khz[d] = fuxi_scroll_steps[i].khz[d];
 }
 
+/* [dt] kalama.dtsi capacity-dmips-mhz (820, 1800, 1894) times the highest frequency; the prime core is 1024. */
+static const uint32_t fuxi_cpu_capacity[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 280, 856, 1024 };
+/* The frequency at which a domain's CPU delivers a task's demand (0 to 1024). */
+static inline uint32_t fuxi_walt_task_khz(unsigned domain, uint32_t demand, uint32_t max_khz)
+{
+    const uint64_t khz = (uint64_t)demand * max_khz / fuxi_cpu_capacity[domain];
+    return khz > max_khz ? max_khz : (uint32_t)khz;
+}
 struct fuxi_walt_cpu { uint32_t util_khz[FUXI_WALT_HIST]; uint8_t at; };
 /* Record one CPU's window: its busy share (per mille) at the frequency its domain ran. Returns the CPU's demand in kHz. */
 static inline uint32_t fuxi_walt_demand(struct fuxi_walt_cpu *c, uint32_t busy_pm, uint32_t ran_khz)

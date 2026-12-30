@@ -454,6 +454,19 @@ static int unixnu_frames SYSCTL_HANDLER_ARGS {
 }
 static const char d_frames[] BDE_DC = "Refreshes between shown frames since the last read: 1 to 7, 8 to 30, longer";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_frames, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_frames, "A", d_frames);
+extern int sheng_edge_gpu_render_boost;
+static int unixnu_prime_rule_control(int set, int value) {
+    if (!set) return sheng_edge_gpu_render_boost;
+    if (value < 0 || value > 2) return -2;
+    __atomic_store_n(&sheng_edge_gpu_render_boost, value, __ATOMIC_RELEASE);
+    return 0;
+}
+static int unixnu_prime_rule SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return unixnu_sleep_int(oidp, req, unixnu_prime_rule_control);
+}
+static const char d_prime_rule[] BDE_DC = "Threads that get the prime core: 0 foreground, 1 GPU clients, 2 by demand (boot argument edge-gpu-render-boost)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_prime_rule, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_prime_rule, "I", d_prime_rule);
 static int unixnu_timed_present_control(int set, int value) {
     if (!set) return (int)native_legacy_timed_present;
     if (value < 0 || value > 1) return -2;
