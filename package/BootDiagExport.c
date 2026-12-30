@@ -21,8 +21,11 @@ extern int boot_reset_bootloader(char *text, unsigned cap) __attribute__((weak_i
 extern int boot_reset_mark_bootloader(char *text, unsigned cap) __attribute__((weak_import));
 extern volatile uint32_t fuxi_panic_fastboot_armed __attribute__((weak_import));
 extern int boot_reset_wdt_active(void) __attribute__((weak_import));
-__attribute__((weak)) int32_t qcom_dsi_backlight_set_lhbm(uint32_t mode) { (void)mode; return -1; }
-__attribute__((weak)) uint32_t qcom_dsi_backlight_get_lhbm(void) { return 0; }
+extern int32_t qcom_dsi_backlight_set_lhbm(uint32_t mode) __attribute__((weak_import));
+extern uint32_t qcom_dsi_backlight_get_lhbm(void) __attribute__((weak_import));
+extern int fuxi_fp_run_probe(void) __attribute__((weak_import));
+extern size_t fuxi_fp_format_status(char *buf, size_t cap) __attribute__((weak_import));
+extern int fuxi_fp_publish_mesa_dt(void) __attribute__((weak_import));
 /* TMP_CAMDBG */
 extern int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap) __attribute__((weak_import));
 
@@ -250,6 +253,54 @@ SYSCTL_PROC(_hw, OID_AUTO, unixnu_fod_lhbm,
             CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
             unixnu_fod_lhbm, "I", d_fod_lhbm);
 
+static int unixnu_fp_probe SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    int val = 0;
+    const int error = sysctl_handle_int(oidp, &val, 0, req);
+    if (error || !req->newptr) return error;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    if (val == 1) {
+        if (!&fuxi_fp_run_probe) return ENOTSUP;
+        return fuxi_fp_run_probe();
+    }
+    if (val == 2) {
+        if (!&fuxi_fp_publish_mesa_dt) return ENOTSUP;
+        return fuxi_fp_publish_mesa_dt();
+    }
+    return EINVAL;
+}
+
+static const char d_fp_probe[] BDE_DC =
+    "Optical fingerprint bring-up probe (write 1=run QTEE+gffuxi+km64 probe, 2=publish /arm-io/mesa)";
+SYSCTL_PROC(_hw, OID_AUTO, unixnu_fp_probe,
+            CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_fp_probe, "I", d_fp_probe);
+
+static int unixnu_fp_status SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    char out[384];
+    out[0] = '\0';
+    if (&fuxi_fp_format_status) {
+        (void)fuxi_fp_format_status(out, sizeof(out));
+    } else {
+        strlcpy(out, "unavailable", sizeof(out));
+    }
+    const size_t olen = strlen(out) + 1;
+    if (!req->oldptr) {
+        req->oldidx = olen;
+        return 0;
+    }
+    const size_t copy = olen < req->oldlen ? olen : req->oldlen;
+    return SYSCTL_OUT(req, out, copy);
+}
+
+static const char d_fp_status[] BDE_DC =
+    "Xiaomi 13 Goodix optical fingerprint + SM8550 QTEE status";
+SYSCTL_PROC(_hw, OID_AUTO, unixnu_fp_status,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_fp_status, "A", d_fp_status);
+
 /* TMP_CAMDBG: temporary live camera MMIO/bisect debug sysctl (removed after bring-up) */
 static int unixnu_fuxi_cam_dbg SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
@@ -284,8 +335,8 @@ SYSCTL_PROC(_hw, OID_AUTO, fuxi_cam_dbg,
             unixnu_fuxi_cam_dbg, "A", d_fuxi_cam_dbg);
 
 /* Tap to Wake & Raise to Wake runtime toggles accessible from sandboxed Settings/SpringBoard. */
-__attribute__((weak)) volatile uint32_t fuxi_ttw_enabled = 0;
-__attribute__((weak)) volatile uint32_t fuxi_rtw_enabled = 0;
+extern volatile uint32_t fuxi_ttw_enabled __attribute__((weak_import));
+extern volatile uint32_t fuxi_rtw_enabled __attribute__((weak_import));
 
 static int
 fuxi_sysctl_ttw SYSCTL_HANDLER_ARGS
@@ -394,3 +445,70 @@ static const char d_fuxi_extreme_perf[] BDE_DC =
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_extreme_perf,
             CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0,
             fuxi_sysctl_extreme_perf, "I", d_fuxi_extreme_perf);
+
+/* Virtual touch/swipe injection for remote automation (coordinates in 1080x2400 panel pixels). */
+extern void fuxi_touch_inject(int px, int py, int down) __attribute__((weak_import));
+extern void fuxi_touch_tap(int px, int py, int ms) __attribute__((weak_import));
+extern void fuxi_touch_swipe(int x1, int y1, int x2, int y2, int ms) __attribute__((weak_import));
+
+static const char *skip_ws(const char *p) {
+    while (*p == ' ' || *p == '\t') p++;
+    return p;
+}
+static int parse_int_arg(const char **pp, int *out) {
+    const char *p = skip_ws(*pp);
+    if (!*p) return 0;
+    int neg = 0;
+    if (*p == '-') { neg = 1; p++; }
+    if (*p < '0' || *p > '9') return 0;
+    int v = 0;
+    while (*p >= '0' && *p <= '9') { v = v * 10 + (*p - '0'); p++; }
+    *out = neg ? -v : v;
+    *pp = p;
+    return 1;
+}
+
+static int
+fuxi_sysctl_touch SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+    char buf[96];
+    snprintf(buf, sizeof(buf), "usage: tap x y [ms] | swipe x1 y1 x2 y2 [ms] | down x y | up");
+    int err = sysctl_handle_string(oidp, buf, sizeof(buf), req);
+    if (err || !req->newptr) return err;
+    if (!(&fuxi_touch_inject)) return ENODEV;
+    const char *p = skip_ws(buf);
+    int a = 0, b = 0, c = 0, d = 0, e = 0;
+    if (strncmp(p, "tap", 3) == 0 && (p[3] == ' ' || p[3] == '\t')) {
+        p += 3;
+        if (!parse_int_arg(&p, &a) || !parse_int_arg(&p, &b)) return EINVAL;
+        if (!parse_int_arg(&p, &c)) c = 60;
+        if (&fuxi_touch_tap) fuxi_touch_tap(a, b, c);
+        return 0;
+    }
+    if (strncmp(p, "swipe", 5) == 0 && (p[5] == ' ' || p[5] == '\t')) {
+        p += 5;
+        if (!parse_int_arg(&p, &a) || !parse_int_arg(&p, &b) ||
+            !parse_int_arg(&p, &c) || !parse_int_arg(&p, &d)) return EINVAL;
+        if (!parse_int_arg(&p, &e)) e = 300;
+        if (&fuxi_touch_swipe) fuxi_touch_swipe(a, b, c, d, e);
+        return 0;
+    }
+    if (strncmp(p, "down", 4) == 0 && (p[4] == ' ' || p[4] == '\t')) {
+        p += 4;
+        if (!parse_int_arg(&p, &a) || !parse_int_arg(&p, &b)) return EINVAL;
+        fuxi_touch_inject(a, b, 1);
+        return 0;
+    }
+    if (strncmp(p, "up", 2) == 0 && (p[2] == '\0' || p[2] == ' ' || p[2] == '\t')) {
+        fuxi_touch_inject(0, 0, 0);
+        return 0;
+    }
+    return EINVAL;
+}
+
+static const char d_fuxi_touch[] BDE_DC =
+    "Inject virtual touch/swipe (1080x2400): tap x y [ms] | swipe x1 y1 x2 y2 [ms] | down x y | up";
+SYSCTL_PROC(_hw, OID_AUTO, unixnu_touch,
+            CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            fuxi_sysctl_touch, "A", d_fuxi_touch);
