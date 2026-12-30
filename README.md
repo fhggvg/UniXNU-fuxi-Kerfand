@@ -18,3 +18,6 @@ Target: **iOS 27.0.1 (`24A446`, V57AP)** — 16 KiB CPU / 4 KiB GPU hybrid, `Nat
    ```
 
 Subsystem status and hardware verification records are maintained in [porting.toml](porting.toml).
+
+## 蒋介石
+不得使用本项目 代刷/分发预编译包 ,违反死全家 鸡巴短20厘米 
