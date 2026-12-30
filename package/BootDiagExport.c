@@ -21,8 +21,8 @@ extern int boot_reset_bootloader(char *text, unsigned cap) __attribute__((weak_i
 extern int boot_reset_mark_bootloader(char *text, unsigned cap) __attribute__((weak_import));
 extern volatile uint32_t fuxi_panic_fastboot_armed __attribute__((weak_import));
 extern int boot_reset_wdt_active(void) __attribute__((weak_import));
-extern int32_t qcom_dsi_backlight_set_lhbm(uint32_t mode) __attribute__((weak_import));
-extern uint32_t qcom_dsi_backlight_get_lhbm(void) __attribute__((weak_import));
+__attribute__((weak)) int32_t qcom_dsi_backlight_set_lhbm(uint32_t mode) { (void)mode; return -1; }
+__attribute__((weak)) uint32_t qcom_dsi_backlight_get_lhbm(void) { return 0; }
 /* TMP_CAMDBG */
 extern int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap) __attribute__((weak_import));
 
@@ -284,8 +284,8 @@ SYSCTL_PROC(_hw, OID_AUTO, fuxi_cam_dbg,
             unixnu_fuxi_cam_dbg, "A", d_fuxi_cam_dbg);
 
 /* Tap to Wake & Raise to Wake runtime toggles accessible from sandboxed Settings/SpringBoard. */
-extern volatile uint32_t fuxi_ttw_enabled __attribute__((weak_import));
-extern volatile uint32_t fuxi_rtw_enabled __attribute__((weak_import));
+__attribute__((weak)) volatile uint32_t fuxi_ttw_enabled = 0;
+__attribute__((weak)) volatile uint32_t fuxi_rtw_enabled = 0;
 
 static int
 fuxi_sysctl_ttw SYSCTL_HANDLER_ARGS
