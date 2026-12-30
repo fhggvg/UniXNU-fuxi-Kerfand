@@ -479,6 +479,23 @@ static int unixnu_timed_present SYSCTL_HANDLER_ARGS {
 }
 static const char d_timed_present[] BDE_DC = "Swaps wait for the display time the compositor asked for (boot argument gop-timed-present)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_timed_present, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_timed_present, "I", d_timed_present);
+extern int sheng_cpufreq_floor_control(int set, int value) __attribute__((weak_import));
+extern int sheng_cpufreq_clocks_text(char *out, size_t capacity, int clear) __attribute__((weak_import));
+static int unixnu_cpu_floor SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &sheng_cpufreq_floor_control ? unixnu_sleep_int(oidp, req, sheng_cpufreq_floor_control) : ENOTSUP;
+}
+static const char d_cpu_floor[] BDE_DC = "Lowest CPU frequency in MHz held for a measurement (0 governor)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpu_floor, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_cpu_floor, "I", d_cpu_floor);
+static int unixnu_cpu_clocks SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&sheng_cpufreq_clocks_text) return ENOTSUP;
+    char out[256];
+    const int n = sheng_cpufreq_clocks_text(out, sizeof out, req->oldptr != 0);
+    return SYSCTL_OUT(req, out, (size_t)n + 1);
+}
+static const char d_cpu_clocks[] BDE_DC = "Per frequency domain since the last read: mean MHz, busy per mille, mean MHz while busy";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpu_clocks, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_cpu_clocks, "A", d_cpu_clocks);
 extern uint32_t sheng_gpu_held_level __attribute__((weak_import));
 static int unixnu_gpu_level_control(int set, int value) {
     if (!set) return (int)__atomic_load_n(&sheng_gpu_held_level, __ATOMIC_ACQUIRE);
