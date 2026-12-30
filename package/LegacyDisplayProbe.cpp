@@ -421,7 +421,7 @@ struct SwapEvent { uint64_t submitted, offered, done; uint32_t number; };
 static SwapEvent swapEvents[64];
 static uint32_t swapEventCount;
 
-// Time between shown frames in display refreshes, for kern.unixnu_frames: [0] frames, [1..7] 1 to 7 refreshes after the one before, [8] 8 to
+// Time between latched frames in display refreshes, for kern.unixnu_frames: [0] frames, [1..7] 1 to 7 refreshes after the one before, [8] 8 to
 // 30, [9] longer (nothing moved in between), [10] the longest of the first eight kinds in us, [11] their total in us.
 volatile uint64_t sheng_frame_gaps[12];
 static void frameGap() {
@@ -442,7 +442,7 @@ static void frameGap() {
     sheng_frame_gaps[11] = sheng_frame_gaps[11] + ns / 1000;
 }
 void native_legacy_swap_stage(unsigned stage) {
-    if (stage == 1) frameGap();
+    if (stage == 3) { frameGap(); return; }
     const uint64_t now = probeNowUs();
     uint32_t total = swapEventCount;
     if (stage == 0) {

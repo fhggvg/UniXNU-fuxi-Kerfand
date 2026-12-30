@@ -2042,7 +2042,7 @@ static uint64_t csThreadMicros(thread_act_t t, integer_t *state, integer_t *flag
 }
 
 // Prints per-thread CPU use and one "S <tid> <pc> <lr> <caller>..." line per running thread and sample. With "frames", several processes
-// can be given (pid,pid), a line "@ <us>" gives the time of the samples below it, and "F <us> <gap us>" a gap of three refreshes or more
+// can be given (pid,pid), a line "@ <us>" gives the time of the samples below it, and "F <us> <gap us>" a gap of two refreshes or more
 // that ended at that time (kern.unixnu_frames).
 static int cmdCpusample(int argc, char **argv) {
     if (argc < 2) {
@@ -2096,7 +2096,7 @@ static int cmdCpusample(int argc, char **argv) {
             unsigned long long g[9] = {0}, longest = 0;
             if (sysctlbyname("kern.unixnu_frames", line, &len, NULL, 0) == 0 &&
                 sscanf(line, "frames=%*u gaps=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu longest_us=%llu", &g[0], &g[1], &g[2], &g[3], &g[4],
-                       &g[5], &g[6], &g[7], &g[8], &longest) == 10 && longest > 20000 && ngap < 256) {
+                       &g[5], &g[6], &g[7], &g[8], &longest) == 10 && longest > 12500 && ngap < 256) {
                 gaps[ngap].us = nowUs;
                 gaps[ngap++].gap = longest;
             }
