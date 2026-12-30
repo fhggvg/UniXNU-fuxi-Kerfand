@@ -640,8 +640,12 @@ static int cmdSysctl(int argc, char **argv) {
             char *endp = NULL;
             long val = strtol(eq + 1, &endp, 0);
             if (!endp || *endp != '\0') {
-                fprintf(stderr, "sysctl: invalid integer '%s'\n", eq + 1);
-                rc = 1;
+                if (sysctlbyname(keyBuf, NULL, NULL, (void *)(eq + 1), strlen(eq + 1) + 1) != 0) {
+                    fprintf(stderr, "sysctl: write %s=%s failed: %s\n", keyBuf, eq + 1, strerror(errno));
+                    rc = 1;
+                } else {
+                    printf("%s: -> %s\n", keyBuf, eq + 1);
+                }
                 continue;
             }
             int32_t iv = (int32_t)val;

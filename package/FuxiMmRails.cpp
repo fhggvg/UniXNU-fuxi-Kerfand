@@ -25,7 +25,8 @@ constexpr uint64_t kCmdDbBase = 0x81c60000ull;
 constexpr uint64_t kCmdDbSize = 0x20000ull;
 constexpr uint32_t kRscTcsOffset = 0xd00u;
 constexpr unsigned kOwnedTcs = 2u;       // Shared under AppsSmmuLock with CpuFreq/Audio/SDX70
-constexpr uint32_t kLevelNominal = 256u; // RPMH_REGULATOR_LEVEL_NOM
+// RPMH_REGULATOR_LEVEL_*
+constexpr uint32_t kLevelRetention = 16u, kLevelLowSvs = 64u, kLevelSvs = 128u, kLevelSvsL1 = 192u, kLevelNominal = 256u;
 
 struct MmWindow {
     IOMemoryMap *map;
@@ -40,6 +41,8 @@ struct MmRailsCtx {
     uint32_t mxcAddr;
     uint32_t mxcNom;
     uint32_t mm1Addr;
+    QcomRpmhResource mmcx, mxc;
+    uint32_t idleLevel;          // what the display alone asked of mmcx.lvl last, 0 before
     bool initialized;
     FuxiMmRailState state;
 } gMm;
@@ -90,6 +93,8 @@ bool ensureResourcesLocked() {
             gMm.mxcAddr = mxc.address;
             gMm.mxcNom = mxcLvl;
             gMm.mm1Addr = mm1.address;
+            gMm.mmcx = mmcx;
+            gMm.mxc = mxc;
             gMm.initialized = true;
         }
     }
@@ -189,7 +194,52 @@ bool sendActiveOneLocked(uint32_t address, uint32_t value) {
     for (unsigned i = 0; i < m; ++i) wr32(gMm.rsc, kRscTcsOffset + writes[i].offset, writes[i].value);
     return done;
 }
+
+// The display core clock (disp_cc_mdss_mdp_clk_src, DISP_CC 0xaf00000 + 0x80d8) and the PLL behind it.
+struct DisplayClock {uint32_t cfg, l, alpha, vcoKhz, khz;};
+bool readDisplayClock(DisplayClock &c) {
+    MmWindow cc = {};
+    if (!mapWindow(cc, 0xaf00000ull, 0xa000)) return false;
+    c.cfg = rd32(cc, 0x80dc);
+    const uint32_t src = c.cfg >> 8 & 7, pll = src == 1 ? 0 : 0x1000, div2 = (c.cfg & 0x1f) + 1;   // half divider: output = 2 x input / div2
+    c.l = rd32(cc, pll + 0x10);
+    c.alpha = rd32(cc, pll + 0x14) & 0xffff;
+    c.vcoKhz = 19200 * (c.l & 0xffff) + (uint32_t)((uint64_t)19200 * c.alpha >> 16);
+    c.khz = src == 0 ? 19200 : (uint32_t)((uint64_t)(src == 6 ? c.vcoKhz / 2 : c.vcoKhz) * 2 / (div2 > 1 ? div2 : 2));
+    unmapWindow(cc);
+    return true;
+}
+// The level the display needs from mmcx.lvl: rate_max of disp_cc_mdss_mdp_clk_src and disp_cc_pll0 (dispcc-kalama.c, vdd-level.h), at
+// least regulator-min-microvolt of VDD_MMCX_LEVEL (kalama-regulators.dtsi).
+uint32_t displayLevel() {
+    DisplayClock c = {};
+    if (!readDisplayClock(c)) return kLevelNominal;
+    const uint32_t core = c.khz <= 200000 ? kLevelLowSvs : c.khz <= 325000 ? kLevelSvs : c.khz <= 375000 ? kLevelSvsL1 : kLevelNominal;
+    const uint32_t pll = c.vcoKhz <= 615000 ? kLevelLowSvs : c.vcoKhz <= 1100000 ? kLevelSvs : c.vcoKhz <= 1600000 ? kLevelSvsL1 : kLevelNominal;
+    return core > pll ? core : pll;
+}
+// Without a camera or video client: mmcx.lvl for the display, mxc.lvl, which it does not use, at its lowest level; mmcx.lvl first, as a
+// rail goes down before the one that feeds it. On: both back up.
+bool voteIdleLocked(bool idle) {
+    const uint32_t level = idle ? displayLevel() : kLevelNominal;
+    uint32_t mmcx = 0, mxc = 0;
+    if (qcom_rpmh_level_index(&gMm.mmcx, level, &mmcx) || qcom_rpmh_level_index(&gMm.mxc, idle ? kLevelRetention : kLevelNominal, &mxc)) return false;
+    const bool ok = idle ? sendActiveOneLocked(gMm.mmcxAddr, mmcx) && sendActiveOneLocked(gMm.mxcAddr, mxc)
+                         : sendActiveOneLocked(gMm.mxcAddr, mxc) && sendActiveOneLocked(gMm.mmcxAddr, mmcx);
+    gMm.idleLevel = idle && ok ? level : 0;
+    return ok;
+}
+uint32_t gIdleRails;    // kern.unixnu_mm_idle
 } // namespace
+
+extern "C" int fuxi_mm_idle_control(int set, int value) {
+    if (!set) return (int)gIdleRails;
+    if (value < 0 || value > 1) return -2;
+    AppsSmmuLock guard;
+    if (!guard.ready() || !ensureResourcesLocked()) return -1;
+    gIdleRails = (uint32_t)value;
+    return gMm.state.clients_mask || voteIdleLocked(value) ? 0 : -5;
+}
 
 static int railsOn(uint32_t client_bit, bool writeMm1) {
     AppsSmmuLock guard;
@@ -223,6 +273,7 @@ static void railsOff(uint32_t client_bit, bool writeMm1) {
         // supplied by pm_v6e_s1_level (mmcx.lvl / mxc.lvl), so lowering them collapses the live
         // display. Matches UniXNU-sheng/package/VideoProbe.cpp; only gate off the MM1 bus clock.
         ok = !writeMm1 || sendActiveOneLocked(gMm.mm1Addr, fuxi_mm_rail_bcm_cmd(0u));
+        if (gIdleRails) (void)voteIdleLocked(true);
     }
     fuxi_mm_rail_commit_put(&gMm.state, client_bit, ok ? 1 : 0);
 }
@@ -281,25 +332,18 @@ extern "C" int fuxi_video_set_bw(uint32_t ddr_kbps, uint32_t llcc_kbps) {
 //          without a new picture
 extern "C" size_t fuxi_mm_rail_text(char *out, size_t capacity) {
     const bool panelOn = !&native_legacy_panel_off || !__atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE);
-    uint32_t cfg = 0, l = 0, alpha = 0, mhz = 0, autorefresh = 0;
-    MmWindow cc = {}, intf = {};
-    const bool mapped = panelOn && mapWindow(cc, 0xaf00000ull, 0xa000) && mapWindow(intf, 0xae36000ull, 0x1000);
-    if (mapped) {
-        cfg = rd32(cc, 0x80dc);
-        const uint32_t src = cfg >> 8 & 7, pll = src == 1 ? 0 : 0x1000, div2 = (cfg & 0x1f) + 1;   // half divider: output = 2 x input / div2
-        l = rd32(cc, pll + 0x10);
-        alpha = rd32(cc, pll + 0x14) & 0xffff;
-        const uint32_t vcoKhz = 19200 * (l & 0xffff) + (uint32_t)((uint64_t)19200 * alpha >> 16);
-        mhz = src == 0 ? 19 : (src == 6 ? vcoKhz / 2 : vcoKhz) * 2 / (div2 > 1 ? div2 : 2) / 1000;
-        autorefresh = rd32(intf, 0x2b4);
-    }
-    unmapWindow(cc);
+    uint32_t autorefresh = 0;
+    DisplayClock c = {};
+    MmWindow intf = {};
+    const bool mapped = panelOn && readDisplayClock(c) && mapWindow(intf, 0xae36000ull, 0x1000);
+    if (mapped) autorefresh = rd32(intf, 0x2b4);
     unmapWindow(intf);
     static const char kFmt[] __attribute__((section("__DATA_CONST,__const"))) =
-        "mm_rails clients=%#x active=%#x on=%u off=%u errors=%u mmcx_nom=%u mxc_nom=%u panel=%u mapped=%u mdp_mhz=%u mdp_cfg=%#x pll_l=%#x "
-        "pll_alpha=%#x autorefresh=%#x\n";
+        "mm_rails clients=%#x active=%#x on=%u off=%u errors=%u mmcx_nom=%u mxc_nom=%u idle_level=%u panel=%u mapped=%u mdp_mhz=%u mdp_cfg=%#x "
+        "pll_l=%#x pll_alpha=%#x autorefresh=%#x\n";
     const int n = snprintf(out, capacity, kFmt, fuxi_mm_rail_clients_mask(), fuxi_mm_rail_active_mask(), gMm.state.on_count,
-                           gMm.state.off_count, gMm.state.errors, gMm.mmcxNom, gMm.mxcNom, panelOn, mapped, mhz, cfg, l, alpha, autorefresh);
+                           gMm.state.off_count, gMm.state.errors, gMm.mmcxNom, gMm.mxcNom, gMm.idleLevel, panelOn, mapped, c.khz / 1000, c.cfg,
+                           c.l, c.alpha, autorefresh);
     return n > 0 ? (size_t)n < capacity ? (size_t)n : capacity - 1 : 0;
 }
 

@@ -207,6 +207,22 @@ static int unixnu_icc SYSCTL_HANDLER_ARGS {
     return error;
 }
 
+extern int fuxi_icc_enable_client(const char *client, int enable) __attribute__((weak_import));
+static int unixnu_icc_client SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    char text[24] = "";
+    const int error = sysctl_handle_string(oidp, text, sizeof text, req);
+    if (error || !req->newptr) return error;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    unsigned at = 0;
+    while (at < sizeof text - 2 && text[at] && text[at] != '=') at++;
+    if (text[at] != '=' || !&fuxi_icc_enable_client) return EINVAL;
+    text[at] = 0;
+    return fuxi_icc_enable_client(text, text[at + 1] == '1') ? EIO : 0;
+}
+static const char d_icc_client[] BDE_DC = "Drop (name=0) or restore (name=1) one client's bandwidth votes for a measurement";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_icc_client, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_icc_client, "A", d_icc_client);
 static const char d_icc[] BDE_DC = "Bus bandwidth clients and the votes of the bus clock managers";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_icc, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_icc, "A", d_icc);
 
@@ -220,9 +236,17 @@ static int unixnu_mm SYSCTL_HANDLER_ARGS {
         return 0;
     }
     const size_t bytes = fuxi_mm_rail_text(text, sizeof(text));
-    return bytes ? SYSCTL_OUT(req, text, bytes) : ENXIO;
+    return bytes ? SYSCTL_OUT(req, text, bytes + 1) : ENXIO;
 }
 
+extern int fuxi_mm_idle_control(int set, int value) __attribute__((weak_import));
+static int unixnu_sleep_int(struct sysctl_oid *oidp, struct sysctl_req *req, int (*control)(int, int));
+static int unixnu_mm_idle SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &fuxi_mm_idle_control ? unixnu_sleep_int(oidp, req, fuxi_mm_idle_control) : ENOTSUP;
+}
+static const char d_mm_idle[] BDE_DC = "Multimedia rails follow the display clock while no camera or video client holds them";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_mm_idle, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_mm_idle, "I", d_mm_idle);
 static const char d_mm[] BDE_DC = "Multimedia rails, display core clock and display auto refresh";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_mm, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_mm, "A", d_mm);
 

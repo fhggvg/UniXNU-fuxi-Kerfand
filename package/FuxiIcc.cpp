@@ -583,6 +583,18 @@ extern "C" int fuxi_icc_enable(struct fuxi_icc_path *path, int enable) {
     return setBandwidth(*path, path->request[0].avg, path->request[0].peak);
 }
 
+extern "C" int fuxi_icc_enable_client(const char *client, int enable) {
+    if (!client || !__atomic_load_n(&gOn, __ATOMIC_ACQUIRE)) return -ENODEV;
+    IccGuard guard;
+    if (!guard.lock) return -ENOMEM;
+    for (fuxi_icc_path &path : gPath) {
+        if (!path.hops || strncmp(path.client, client, sizeof path.client)) continue;
+        for (unsigned h = 0; h < path.hops; ++h) path.request[h].enabled = enable != 0;
+        return setBandwidth(path, path.request[0].avg, path.request[0].peak);
+    }
+    return -ENOENT;
+}
+
 extern "C" void fuxi_icc_put(struct fuxi_icc_path *path) {
     if (!path) return;
     IccGuard guard;

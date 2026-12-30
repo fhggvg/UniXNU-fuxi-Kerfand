@@ -111,6 +111,8 @@ uint32_t fuxi_mm_rail_active_mask(void);
 uint32_t fuxi_mm_rail_clients_mask(void);
 /* One line of text about the rails and the display clock for kern.unixnu_mm; may sleep. */
 size_t fuxi_mm_rail_text(char *out, size_t capacity);
+/* kern.unixnu_mm_idle: 1 lets the rails follow the display's clock while no camera or video client holds them, 0 keeps them nominal. */
+int fuxi_mm_idle_control(int set, int value);
 
 /* The camera's bandwidth on one of its three ports of the multimedia network, in bytes per second as the stock camera driver counts
  * it: HF the sum of the ISP paths (IFE, SFE), SF the sum of IPE, BPS and JPEG, ICP the firmware's own traffic. It holds until the
