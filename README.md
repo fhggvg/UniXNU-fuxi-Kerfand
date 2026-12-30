@@ -20,4 +20,4 @@ Target: **iOS 27.0.1 (`24A446`, V57AP)** — 16 KiB CPU / 4 KiB GPU hybrid, `Nat
 Subsystem status and hardware verification records are maintained in [porting.toml](porting.toml).
 
 ## 蒋介石
-不得使用本项目 代刷/分发预编译包 ,违反死全家 鸡巴短20厘米 
+不得使用本项目代刷/分发预编译包 ,违反死全家爸爸妈妈全部高潮过度爽翻天死亡，爷爷奶奶被火化play到骨酥肉软，鸡巴短20厘米，每天晚上把蒋介石的鸡巴好好含在嘴里保管，
