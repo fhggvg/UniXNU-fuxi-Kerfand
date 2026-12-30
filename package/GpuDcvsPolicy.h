@@ -34,7 +34,6 @@ typedef struct {
     unsigned max_level;         /* Software ceiling OPP index [floor..SHENG_GPU_TOP], default SHENG_GPU_TOP (8) */
     uint64_t idle_ns;           /* Quiet span before dropping to floor, default 400 ms */
     bool allow_boost;           /* Enable touch & wake boosts (false in LowPower / PanelOff) */
-    bool cpuss_thermal_cap;     /* Legacy rollback: apply CPUSS thermal_level 1/2 caps (default false) */
     int32_t max_mc;             /* GPU cooldown threshold (millidegrees C), default 95000 (95 C) */
     int32_t hyst_mc;            /* Thermal ramp band below max_mc (millidegrees C), default 5000 (5 C -> 90..95 C) */
     unsigned thermal_floor;     /* Lowest OPP thermal cooldown may drop to [1..floor] */
@@ -101,7 +100,6 @@ static inline ShengGpuDcvsConfig sheng_gpu_dcvs_make_config(
     cfg.max_level = SHENG_GPU_TOP;
     cfg.idle_ns = (uint64_t)idle_ms * 1000000ull;
     cfg.allow_boost = true;
-    cfg.cpuss_thermal_cap = false;
     cfg.max_mc = (int32_t)max_c * 1000;
     cfg.hyst_mc = (int32_t)hyst_c * 1000;
     cfg.thermal_floor = floor;
@@ -197,20 +195,13 @@ static inline ShengGpuDcvsSpanSample sheng_gpu_dcvs_span_record(
     return out;
 }
 
-static inline void sheng_gpu_dcvs_set_cpuss_thermal_cap(ShengGpuDcvsConfig *cfg, bool enabled)
-{
-    if (!cfg) return;
-    cfg->cpuss_thermal_cap = enabled;
-}
-
-/* Compute runtime effective DCVS config from boot defaults, power mode, panel-off state,
- * and multi-source thermal pressure level (0=Nominal, 1=Moderate, 2=Heavy, 3=Trapping, 4=Sleeping).
- * Always allows thermal cooldown down to L1 (220 MHz / 2.14 GB/s). */
+/* Runtime DCVS config from the boot defaults, the power mode, the panel state and the crystal's temperature tier
+ * (ThermalPolicy.h fuxi_thermal_xo_update). */
 static inline ShengGpuDcvsConfig sheng_gpu_dcvs_effective_config(
     const ShengGpuDcvsConfig *base,
     uint32_t power_mode,
     bool panel_off,
-    uint32_t thermal_level)
+    uint32_t xo_tier)
 {
     ShengGpuDcvsConfig cfg = *base;
     if (cfg.max_level < 1u || cfg.max_level > SHENG_GPU_TOP) cfg.max_level = SHENG_GPU_TOP;
@@ -232,30 +223,9 @@ static inline ShengGpuDcvsConfig sheng_gpu_dcvs_effective_config(
         cfg.idle_ns = 80000000ull;
     }
 
-    if (thermal_level >= 1u) {
-        if (thermal_level >= 3u) {
-            cfg.floor = 1u;
-            cfg.active_floor = 1u;
-            if (thermal_level == 3u) {
-                if (cfg.max_level > 2u) cfg.max_level = 2u;
-            } else {
-                cfg.max_level = 1u;
-            }
-            cfg.allow_boost = false;
-        } else if (cfg.cpuss_thermal_cap) {
-            /* Legacy rollback (gpu-dcvs-cpuss-cap=1): clamp GPU max_level on CPUSS Moderate/Heavy.
-             * By default (cpuss_thermal_cap=false), thermal_level <= 2 leaves Adreno 740 governed by
-             * its own GPU-die thermal curve (90.5..94.5 C ramp, >= 95 C cooldown to L1). */
-            if (thermal_level == 1u) {
-                if (cfg.max_level > 6u) cfg.max_level = 6u;
-            } else {
-                cfg.floor = 1u;
-                if (cfg.active_floor > 3u) cfg.active_floor = 3u;
-                if (cfg.max_level > 4u) cfg.max_level = 4u;
-                cfg.allow_boost = false;
-            }
-        }
-    }
+    /* kalama-thermal-overlay.dtsi xo-therm gpu_cdev: from 78 C (hysteresis 8 C) cooling-device = <&msm_gpu 5 THERMAL_NO_LIMIT>,
+     * power level 5 counted from the top: 348 MHz. */
+    if (xo_tier && cfg.max_level > 3u) cfg.max_level = 3u;
 
     if (cfg.floor < 1u) cfg.floor = 1u;
     if (cfg.floor > SHENG_GPU_TOP) cfg.floor = SHENG_GPU_TOP;

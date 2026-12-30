@@ -19,7 +19,6 @@ constexpr uint64_t kMs = 1000000ull;
 ShengGpuDcvsConfig makeFuxiIosBase() {
     ShengGpuDcvsConfig cfg = sheng_gpu_dcvs_make_config(
         1u, 1u, 80u, 95u, 5u);
-    sheng_gpu_dcvs_set_cpuss_thermal_cap(&cfg, false);
     return cfg;
 }
 

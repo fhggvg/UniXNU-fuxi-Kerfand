@@ -39,7 +39,7 @@ static void test_gpu_thermal_and_dcvs(void)
         .cur = 8u, .hold = 0u, .span_active = 1u, .active = true, .busy_active = true,
         .sum_busy = 14000000ull, .sum_ns = 16000000ull, .need_mhz = 680u, .peak_mhz = 680u,
         .run_ns = 0ull, .quiet_ns = 0ull,
-        .touch_active = false, .wake_active = false, .gpu_mc = 89000
+        .touch_active = false, .boost_mhz = 0u, .gpu_mc = 89000
     };
     /* Normal SM8550 gaming equilibrium (89 C): zero premature throttling (full L8 = 680 MHz). */
     ShengGpuDcvsDecision d = sheng_gpu_dcvs_decide(&eff, &in, &st);
@@ -61,17 +61,12 @@ static void test_gpu_thermal_and_dcvs(void)
     d = sheng_gpu_dcvs_decide(&eff, &in, &st);
     assert(!st.cooling && d.want == 8u);
 
-    /* xo-therm pressure_level 3 (TRAPPING) clamps GPU to L2 (295 MHz); level 4 (SLEEPING) clamps to L1 (220 MHz). */
-    ShengGpuDcvsConfig eff_trap = sheng_gpu_dcvs_effective_config(&base, SHENG_GPU_PM_AUTO, false, 3u);
-    assert(eff_trap.max_level == 2u && !eff_trap.allow_boost);
+    /* xo-therm limits the GPU to 348 MHz. */
+    ShengGpuDcvsConfig eff_xo = sheng_gpu_dcvs_effective_config(&base, SHENG_GPU_PM_AUTO, false, 1u);
     in.gpu_mc = 70000;
     in.touch_active = true;
-    d = sheng_gpu_dcvs_decide(&eff_trap, &in, &st);
-    assert(d.want == 2u);
-    ShengGpuDcvsConfig eff_sleep = sheng_gpu_dcvs_effective_config(&base, SHENG_GPU_PM_AUTO, false, 4u);
-    assert(eff_sleep.max_level == 1u && !eff_sleep.allow_boost);
-    d = sheng_gpu_dcvs_decide(&eff_sleep, &in, &st);
-    assert(d.want == 1u);
+    d = sheng_gpu_dcvs_decide(&eff_xo, &in, &st);
+    assert(d.want == 3u);
 }
 
 static void test_snapshot_freshness(void)

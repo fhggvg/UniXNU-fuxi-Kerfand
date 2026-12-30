@@ -2781,7 +2781,7 @@ extern volatile int32_t native_thermal_now[8] __attribute__((weak_import));
 extern volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
 extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
 extern volatile uint32_t native_external_display_active __attribute__((weak_import));
-extern volatile uint32_t sheng_thermal_pressure_level __attribute__((weak_import));
+extern volatile uint32_t native_fuxi_xo_tier __attribute__((weak_import));
 bool sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out) __attribute__((weak_import));
 void sheng_gpu_note_display_wait(void);
 }
@@ -2977,8 +2977,6 @@ void gpuDcvsThread(void *, wait_result_t) {
         bootArg("gpu-dcvs-idle-ms", 80),
         bootArg("gpu-dcvs-max-c", 95),
         bootArg("gpu-dcvs-hyst-c", 5));
-    static const char kArgCpussCap[] GP_RO_CONST = "gpu-dcvs-cpuss-cap";
-    sheng_gpu_dcvs_set_cpuss_thermal_cap(&baseCfg, bootArg(kArgCpussCap, 0) != 0);
     ShengGpuDcvsConfig cfg = baseCfg;
     io.write32(io.cookie, ShengGmuCore, kGmuReg(0x23b0e), 0xff000000u);
     uint32_t sel = 0;
@@ -3118,11 +3116,10 @@ void gpuDcvsThread(void *, wait_result_t) {
             __atomic_load_n(&native_external_display_active, __ATOMIC_ACQUIRE) != 0;
         const bool panelOff = (&native_legacy_panel_off &&
             __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0) && !extActive;
-        const uint32_t thermLevel = &sheng_thermal_pressure_level
-            ? __atomic_load_n(&sheng_thermal_pressure_level, __ATOMIC_ACQUIRE) : 0u;
+        const uint32_t xoTier = &native_fuxi_xo_tier ? __atomic_load_n(&native_fuxi_xo_tier, __ATOMIC_ACQUIRE) : 0u;
         const bool activeGpuRender = (&sheng_sched_has_active_gpu_render != nullptr) &&
             sheng_sched_has_active_gpu_render();
-        cfg = sheng_gpu_dcvs_effective_config(&baseCfg, powerMode, panelOff, thermLevel);
+        cfg = sheng_gpu_dcvs_effective_config(&baseCfg, powerMode, panelOff, xoTier);
         const bool brightSaveOn = (&sheng_bright_save != nullptr &&
             __atomic_load_n(&sheng_bright_save, __ATOMIC_ACQUIRE) != 0u);
         sheng_gpu_dcvs_apply_bright_save(&cfg, powerMode, panelOff, activeGpuRender, brightSaveOn);

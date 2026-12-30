@@ -40,8 +40,8 @@ static inline int sheng_thermal_snapshot_fresh(
 
 /* Update stateful pmk8550_xo_therm hysteresis tier (MiCode kalama-thermal.dtsi xo-therm):
  *   tier 0: nominal
- *   tier 1: passive (trip 78 C, hyst 8 C -> clears < 70 C; maps to pressure >= 3 / APC1 + msm_gpu clamp)
- *   tier 2: critical (trip 80 C, hyst 10 C -> clears < 70 C; maps to pressure >= 4 / APC1 hotplug clamp)
+ *   tier 1: passive (trip 78 C, hyst 8 C -> clears < 70 C; APC1 paused, msm_gpu at 348 MHz)
+ *   tier 2: critical (trip 80 C, hyst 10 C -> clears < 70 C; cpu3 to cpu7 off in the stock tree)
  * An unreadable sensor (THERMAL_NONE) clears immediately so sleep/fault cannot hold a stale latch. */
 static inline uint32_t fuxi_thermal_xo_update(uint8_t *tier, int32_t xo_mc)
 {
@@ -183,6 +183,4 @@ static inline uint32_t sheng_battery_thermal_bypass_update(
     return *active ? 60u : 0u;
 }
 
-/* GPU DCVS thermal policy (MiCode gpuss-0..7 95 C / 5 C hyst + xo-therm pressure_level >= 3)
- * lives solely in GpuDcvsPolicy.h to avoid diverging duplicate policy tables. */
 #endif
