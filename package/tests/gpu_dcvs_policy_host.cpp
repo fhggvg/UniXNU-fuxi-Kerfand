@@ -33,17 +33,10 @@ void test_limits_and_boost() {
     assert(sheng_gpu_dcvs_poll_ms(false, false, false) == 16u);
     assert(sheng_gpu_dcvs_poll_ms(false, true, false) == 100u);
     assert(sheng_gpu_dcvs_poll_ms(true, true, false) == 250u);
-    const ShengGpuDcvsConfig base = sheng_gpu_dcvs_make_config(1u, 95u, 5u);
+    const ShengGpuDcvsConfig base = sheng_gpu_dcvs_make_config(1u, 95u);
     const ShengGpuDcvsConfig cfg = sheng_gpu_dcvs_effective_config(&base, SHENG_GPU_PM_AUTO, false, 0u);
-    ShengGpuDcvsState st = {};
-    ShengGpuDcvsInput in = {8u, 8u, 0u, 95000};
-    assert(sheng_gpu_dcvs_decide(&cfg, &in, &st).want == 1u && st.cooling);
-    in.gpu_mc = 91000;
-    assert(sheng_gpu_dcvs_decide(&cfg, &in, &st).want == 1u);
-    in.gpu_mc = 90000;
-    assert(sheng_gpu_dcvs_decide(&cfg, &in, &st).want == SHENG_GPU_TOP && !st.cooling);
-    in = {1u, 1u, 440u, 45000};
-    const ShengGpuDcvsDecision dec = sheng_gpu_dcvs_decide(&cfg, &in, &st);
+    const ShengGpuDcvsInput in = {1u, 1u, 440u};
+    const ShengGpuDcvsDecision dec = sheng_gpu_dcvs_decide(&cfg, &in, 0u);
     assert(dec.want == 5u && dec.reason == 6u);
 }
 

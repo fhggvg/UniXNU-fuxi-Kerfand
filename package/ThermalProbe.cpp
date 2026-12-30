@@ -34,6 +34,7 @@ void sheng_thermal_probe(void);
 void sheng_thermal_sample(void);
 unsigned sheng_thermal_row(unsigned index, char *row, unsigned size);
 bool sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out);
+extern volatile uint32_t native_gpu_cooling_state __attribute__((weak_import));
 }
 
 namespace {
@@ -164,6 +165,10 @@ uint32_t readPanelOff() {
     return (internalOff && !extActive) ? 1u : 0u;
 }
 
+uint32_t readThrottled() {
+    return &native_gpu_cooling_state ? __atomic_load_n(&native_gpu_cooling_state, __ATOMIC_RELAXED) : 0u;
+}
+
 uint32_t readSleeping() {
     return (&sheng_system_sleeping && __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0) ? 1u : 0u;
 }
@@ -172,7 +177,7 @@ void publishBoostSnapshot(uint32_t sampleCount) {
     if (!gBoostLock) return;
     uint64_t doneNs = 0;
     absolutetime_to_nanoseconds(mach_absolute_time(), &doneNs);
-    const uint32_t effPeriodMs = gPeriodMs ? thermal_sampler_period_ms(gPeriodMs, 0u, readPanelOff()) : 0u;
+    const uint32_t effPeriodMs = gPeriodMs ? thermal_sampler_period_ms(gPeriodMs, 0u, readPanelOff(), readThrottled()) : 0u;
     const int32_t xoMc = __atomic_load_n(&native_fuxi_xo_mc, __ATOMIC_ACQUIRE);
     const uint32_t xoTier = fuxi_thermal_xo_update(&gXoTier, xoMc);
     __atomic_store_n(&native_fuxi_xo_tier, xoTier, __ATOMIC_RELEASE);
@@ -209,7 +214,7 @@ void samplerThread(void *, wait_result_t) {
     for (;;) {
         const uint32_t sleeping = readSleeping();
         const uint32_t panelOff = readPanelOff();
-        const uint32_t period = thermal_sampler_period_ms(gPeriodMs, sleeping, panelOff);
+        const uint32_t period = thermal_sampler_period_ms(gPeriodMs, sleeping, panelOff, readThrottled());
         if (period == 0u) {
             wasSleeping = true;
             IOSleep(100);

@@ -2751,6 +2751,7 @@ volatile uint32_t native_gpu_dcvs_windows[8];
 // Display-wait early governor wakeup & thermal protection telemetry:
 // [0] display wait hints, [1] early wakes, [2] display-bound boosts, [3] warm thermal-cap windows, [4] cooling windows.
 volatile uint32_t native_gpu_dcvs_extra[5];
+volatile uint32_t native_gpu_cooling_state;   /* ShengGpuCooling.state: the temperature is sampled every 10 ms while it is not 0 */
 // GPU busy share of the last 50 ms interval in per mille (0..1000) for CpuFreqProbe workload classification.
 volatile uint32_t sheng_gpu_busy_pm;
 extern volatile uint32_t native_hid_input_events[8] __attribute__((weak_import));
@@ -2968,8 +2969,7 @@ void gpuDcvsThread(void *, wait_result_t) {
     ShengGmuIo &io = gColdDevice.io;
     ShengGpuDcvsConfig baseCfg = sheng_gpu_dcvs_make_config(
         bootArg("gpu-dcvs-min", 1),
-        bootArg("gpu-dcvs-max-c", 95),
-        bootArg("gpu-dcvs-hyst-c", 5));
+        bootArg("gpu-dcvs-max-c", 95));
     ShengGpuDcvsConfig cfg = baseCfg;
     io.write32(io.cookie, ShengGmuCore, kGmuReg(0x23b0e), 0xff000000u);
     uint32_t sel = 0;
@@ -2981,7 +2981,7 @@ void gpuDcvsThread(void *, wait_result_t) {
     native_gpu_dcvs[0] = 1; native_gpu_dcvs[1] = cur;
     uint64_t lastBusy = gpuBusyTicks(), lastT = mach_absolute_time(), idleSince = lastT;
     uint64_t winBusy = 0, winNs = 0, atLevel[kGpuTop + 1] = {};
-    ShengGpuDcvsState dcvsState = {};
+    ShengGpuCooling cooling = {};
     ShengGpuDevfreq devfreq = {};
     uint32_t seen = 0, seenBusy = 0, seenFaint = 0, seenRing = 0, longestUs = 0, longestMHz = 0;
     auto gpuSubmits = []() -> uint32_t {
@@ -3091,29 +3091,18 @@ void gpuDcvsThread(void *, wait_result_t) {
         }
         uint64_t quietNs = 0;
         if (!active && t >= idleSince) absolutetime_to_nanoseconds(t - idleSince, &quietNs);
-        int32_t gpuMc = SHENG_GPU_THERMAL_NONE;
-        if (&sheng_thermal_boost_snapshot) {
-            ShengThermalBoostSnapshot tsnap = {};
-            if (sheng_thermal_boost_snapshot(&tsnap)) {
-                uint64_t nowNs = 0;
-                absolutetime_to_nanoseconds(t, &nowNs);
-                if (nowNs < tsnap.sample_ns) nowNs = tsnap.sample_ns;
-                if (sheng_thermal_snapshot_fresh(tsnap.sample_count, tsnap.sample_ns, nowNs, 2000000000ull))
-                    gpuMc = tsnap.gpu_mc;
-                else if (dcvsState.cooling)
-                    gpuMc = cfg.max_mc; /* hold active cooldown on stale sampler snapshot */
-            }
-        } else if (&native_thermal_info && native_thermal_info[0] == 2 && &native_thermal_now) {
-            gpuMc = native_thermal_now[SHENG_GPU_THERMAL_GROUP_GPU];
+        ShengThermalBoostSnapshot tsnap = {};
+        if (&sheng_thermal_boost_snapshot && sheng_thermal_boost_snapshot(&tsnap)) {
+            sheng_gpu_cooling_update(&cooling, tsnap.sample_count, tsnap.gpu_mc, cfg.max_mc);
+            __atomic_store_n(&native_gpu_cooling_state, cooling.state, __ATOMIC_RELAXED);
         }
         const uint32_t boostMHz = t < __atomic_load_n(&gBoostEnd, __ATOMIC_ACQUIRE) ? __atomic_load_n(&gBoostMHz, __ATOMIC_ACQUIRE) : 0u;
-        const ShengGpuDcvsInput dcvsIn = {cur, level, boostMHz, gpuMc};
-        ShengGpuDcvsDecision dec = sheng_gpu_dcvs_decide(&cfg, &dcvsIn, &dcvsState);
+        const ShengGpuDcvsInput dcvsIn = {cur, level, boostMHz};
+        ShengGpuDcvsDecision dec = sheng_gpu_dcvs_decide(&cfg, &dcvsIn, cooling.state);
         // kern.unixnu_gpu_level holds one level for a measurement; overheating still lowers it.
         const uint32_t held = __atomic_load_n(&sheng_gpu_held_level, __ATOMIC_ACQUIRE);
-        if (held >= 1u && held <= kGpuTop && !dec.cooling_sample && !dec.warm_capped) {dec.want = held; dec.reason = 7u;}
-        if (dec.warm_capped) __atomic_fetch_add(&native_gpu_dcvs_extra[3], 1u, __ATOMIC_RELAXED);
-        if (dec.cooling_sample) __atomic_fetch_add(&native_gpu_dcvs_extra[4], 1u, __ATOMIC_RELAXED);
+        if (held >= 1u && held <= kGpuTop && !cooling.state) {dec.want = held; dec.reason = 7u;}
+        if (cooling.state) __atomic_fetch_add(&native_gpu_dcvs_extra[3], 1u, __ATOMIC_RELAXED);
         const unsigned want = dec.want, reason = dec.reason;
         if (want != cur) {
             const bool voted = gpuVote(want);
@@ -3150,7 +3139,7 @@ void gpuDcvsThread(void *, wait_result_t) {
                 else if (!wantPause && pausedNow) ifpcResumeFromLoad();
             }
         }
-        eligible = sheng_gpu_dcvs_eligible(&cfg, dcvsState.cooling, gpuMc, cur);
+        eligible = sheng_gpu_dcvs_eligible(&cfg, cooling.state, cur);
         if (tracePerf || cur != cfg.floor || active || ringPending || (cfg.allow_boost && boostMHz) ||
             (sleepMs > 16 && busyNs >= 160000ull)) {
             floorIdleSince = t;

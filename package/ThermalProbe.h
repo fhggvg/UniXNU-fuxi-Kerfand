@@ -265,10 +265,12 @@ typedef struct {
 } ShengThermalBoostSnapshot;
 
 /* Effective TSENS sampling period in milliseconds: 0 while the system is sleeping (pause all TSENS MMIO),
- * at least 1000 ms while the display panel is off, otherwise the configured base period. */
-static inline uint32_t thermal_sampler_period_ms(uint32_t base_ms, uint32_t sleeping, uint32_t panel_off)
+ * 10 ms while the GPU is throttled (polling-delay-passive of gpuss-0..7 in kalama-thermal.dtsi), at least 1000 ms while the
+ * display panel is off, otherwise the configured base period. */
+static inline uint32_t thermal_sampler_period_ms(uint32_t base_ms, uint32_t sleeping, uint32_t panel_off, uint32_t throttled)
 {
     if (sleeping) return 0u;
+    if (throttled) return 10u;
     if (panel_off) return base_ms < 1000u ? 1000u : base_ms;
     return base_ms;
 }

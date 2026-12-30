@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Host ASan/UBSan test for ThermalPolicy.h and GpuDcvsPolicy.h
- * (xo-therm 78/8 & 80/10 hysteresis, GPU 95/5 single-source-of-truth). */
+ * (xo-therm 78/8 & 80/10 hysteresis, GPU step_wise from 95 C). */
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -29,38 +29,21 @@ static void test_xo_tier(void)
 
 static void test_gpu_thermal_and_dcvs(void)
 {
-    /* Single-source-of-truth GpuDcvsPolicy.h: MiCode kalama-thermal.dtsi gpuss-0..7 (95 C / 5 C hyst). */
-    const ShengGpuDcvsConfig base = sheng_gpu_dcvs_make_config(3u, 95u, 5u);
-    ShengGpuDcvsConfig eff = sheng_gpu_dcvs_effective_config(&base, SHENG_GPU_PM_AUTO, false, 0u);
-    assert(eff.max_mc == 95000 && eff.hyst_mc == 5000 && eff.max_level == 8u && eff.thermal_floor == 1u);
-
-    ShengGpuDcvsState st = {false, 0u};
-    ShengGpuDcvsInput in = { .cur = 8u, .want = 8u, .boost_mhz = 0u, .gpu_mc = 89000 };
-    /* Normal SM8550 gaming equilibrium (89 C): zero premature throttling (full L8 = 680 MHz). */
-    ShengGpuDcvsDecision d = sheng_gpu_dcvs_decide(&eff, &in, &st);
-    assert(d.want == 8u && !d.warm_capped && !d.cooling_sample);
-
-    /* Warm ramp band (90.7..94.9 C) eases smoothly without slamming to L1. */
-    in.gpu_mc = 93000;
-    d = sheng_gpu_dcvs_decide(&eff, &in, &st);
-    assert(d.warm_capped && d.want >= 4u && d.want < 8u && !st.cooling);
-
-    /* MiCode 95 C cooldown trip -> L1 (220 MHz), holds until <= 90 C (5 C hyst). */
-    in.gpu_mc = 95000;
-    d = sheng_gpu_dcvs_decide(&eff, &in, &st);
-    assert(st.cooling && d.cooling_sample && d.want == 1u);
-    in.gpu_mc = 91000;
-    d = sheng_gpu_dcvs_decide(&eff, &in, &st);
-    assert(st.cooling && d.want == 1u);
-    in.gpu_mc = 90000;
-    d = sheng_gpu_dcvs_decide(&eff, &in, &st);
-    assert(!st.cooling && d.want == 8u);
-
+    /* Single-source-of-truth GpuDcvsPolicy.h: MiCode kalama-thermal.dtsi gpuss-0..7 (95 C). */
+    const ShengGpuDcvsConfig base = sheng_gpu_dcvs_make_config(3u, 95u);
+    const ShengGpuDcvsConfig eff = sheng_gpu_dcvs_effective_config(&base, SHENG_GPU_PM_AUTO, false, 0u);
+    const ShengGpuDcvsInput in = { .cur = 8u, .want = 8u, .boost_mhz = 0u };
+    ShengGpuCooling c = {0};
+    /* step_wise: one level per rising sample from 95 C, one back per falling sample below it. */
+    const int32_t mc[] = {94000, 95000, 95000, 96000, 95500, 94900, 94900, 94000};
+    const unsigned want[] = {8u, 7u, 7u, 6u, 6u, 7u, 7u, 8u};
+    for (unsigned i = 0; i < 8u; ++i) {
+        sheng_gpu_cooling_update(&c, i + 1u, mc[i], eff.max_mc);
+        assert(sheng_gpu_dcvs_decide(&eff, &in, c.state).want == want[i]);
+    }
     /* xo-therm limits the GPU to 348 MHz. */
-    ShengGpuDcvsConfig eff_xo = sheng_gpu_dcvs_effective_config(&base, SHENG_GPU_PM_AUTO, false, 1u);
-    in.gpu_mc = 70000;
-    d = sheng_gpu_dcvs_decide(&eff_xo, &in, &st);
-    assert(d.want == 3u);
+    const ShengGpuDcvsConfig eff_xo = sheng_gpu_dcvs_effective_config(&base, SHENG_GPU_PM_AUTO, false, 1u);
+    assert(sheng_gpu_dcvs_decide(&eff_xo, &in, 0u).want == 3u);
 }
 
 static void test_snapshot_freshness(void)
@@ -84,6 +67,6 @@ int main(void)
     test_xo_tier();
     test_gpu_thermal_and_dcvs();
     test_snapshot_freshness();
-    printf("PASS: thermal_policy_host (xo-therm 78/8 & 80/10, GPU 95/5 GpuDcvsPolicy)\n");
+    printf("PASS: thermal_policy_host (xo-therm 78/8 & 80/10, GPU step_wise)\n");
     return 0;
 }
