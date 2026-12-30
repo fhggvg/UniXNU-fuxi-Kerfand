@@ -151,7 +151,7 @@ void test_poll_intervals_and_thermal_envelope() {
     ShengGpuDcvsInput hotIn = {
         8u, 0u, 7u, true, true,
         15ull * kMs, 16ull * kMs, 1200ull, 1200ull, 0ull, 0ull,
-        false, false, 95000
+        false, 0u, 95000
     };
     ShengGpuDcvsDecision dec = sheng_gpu_dcvs_decide(&cfg, &hotIn, &st);
     assert(st.cooling && dec.cooling_sample && dec.want == 1u);
@@ -166,41 +166,21 @@ void test_poll_intervals_and_thermal_envelope() {
     assert(!st.cooling && dec.want == SHENG_GPU_TOP);
 }
 
-void test_fx_t16_idle_compositor_no_wake_boost() {
-    // fx_t16 t=875s: dcvs L7 @ 0% busy max=1514us@220M.
-    // Light 0-3% busy background compositor flips (sum_busy <= 1.5 ms across 48 ms, no touch)
-    // must NOT trigger the wake_active (L7) boost; genuine GPU demand
-    // (busy_pm >= 80 || sum_busy >= 4 ms || touch_active) must still boost immediately.
+void test_boost_is_a_floor() {
+    // A light frame alone stays at 220 MHz; while a boost holds, the level is the first at or above twice that frequency.
     const ShengGpuDcvsConfig iosBase = makeFuxiIosBase();
     const ShengGpuDcvsConfig cfg = sheng_gpu_dcvs_effective_config(&iosBase, SHENG_GPU_PM_AUTO, false, 0u);
     ShengGpuDcvsState st = {};
-
-    // Case 1: 1514 us busy across 48 ms (3.1% busy) with wake_active=false -> stays L1.
-    const ShengGpuDcvsInput lightFlip = {
+    ShengGpuDcvsInput in = {
         1u, 0u, 7u, true, true,
         1514000ull, 48ull * kMs, 14ull, 14ull, 0ull, 0ull,
-        false, false, 45000
+        false, 0u, 45000
     };
-    ShengGpuDcvsDecision dec = sheng_gpu_dcvs_decide(&cfg, &lightFlip, &st);
+    ShengGpuDcvsDecision dec = sheng_gpu_dcvs_decide(&cfg, &in, &st);
     assert(dec.want == 1u);
-
-    // Case 2: 0% busy wake from 80 ms idle (wake_active=true) -> stays L1 (never L7!).
-    const ShengGpuDcvsInput zeroWake = {
-        1u, 0u, 1u, true, true,
-        0ull, 16ull * kMs, 0ull, 0ull, 0ull, 0ull,
-        false, true, 45000
-    };
-    dec = sheng_gpu_dcvs_decide(&cfg, &zeroWake, &st);
-    assert(dec.want == 1u);
-
-    // Case 3: Real wake_active with >= 80 pm demand -> boosts to L7 (615 MHz).
-    const ShengGpuDcvsInput realWake = {
-        1u, 0u, 1u, true, true,
-        1500000ull, 16ull * kMs, 41ull, 41ull, 0ull, 0ull,
-        false, true, 45000
-    };
-    dec = sheng_gpu_dcvs_decide(&cfg, &realWake, &st);
-    assert(dec.want == 7u && dec.reason == 6u);
+    in.boost_mhz = 440u;
+    dec = sheng_gpu_dcvs_decide(&cfg, &in, &st);
+    assert(dec.want == 5u && dec.reason == 6u);
 }
 
 } // namespace
@@ -210,7 +190,7 @@ int main() {
     test_slow_to_early_wake_transition();
     test_fast_poll_three_window_span_preserved();
     test_poll_intervals_and_thermal_envelope();
-    test_fx_t16_idle_compositor_no_wake_boost();
+    test_boost_is_a_floor();
     std::printf("gpu_dcvs_policy_host: ok\n");
     return 0;
 }

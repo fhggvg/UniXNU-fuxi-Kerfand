@@ -20,12 +20,6 @@ enum {
 /* Upstream Linux drivers/gpu/drm/msm/msm_gpu_devfreq.c (.polling_ms = 50):
  * a single sample >= 50 ms already covers a full devfreq evaluation window. */
 #define SHENG_GPU_POLL_WINDOW_NS 50000000ull
-/* Minimum GPU demand required before wake_active boosts above idle floor:
- * prevents 0-3% busy background compositor/poster flips (e.g. ~1.5 ms @ 220 MHz) from
- * jumping to L7/L8 while preserving instant boost on genuine load or touch/scroll bursts. */
-#define SHENG_GPU_WAKE_BUSY_PM 80u
-#define SHENG_GPU_WAKE_JOB_NS 4000000ull
-
 #ifdef __APPLE__
 #define SHENG_GPU_RO_CONST __attribute__((section("__DATA_CONST,__const")))
 #else
@@ -59,7 +53,7 @@ typedef struct {
     uint64_t run_ns;
     uint64_t quiet_ns;
     bool touch_active;
-    bool wake_active;
+    uint32_t boost_mhz;         /* lowest frequency while a boost holds (msm_devfreq_boost), 0 without one */
     int32_t gpu_mc;
 } ShengGpuDcvsInput;
 
@@ -310,10 +304,6 @@ static inline ShengGpuDcvsDecision sheng_gpu_dcvs_decide(
     ShengGpuDcvsDecision out = {in->cur, 0u, false, false, false};
     const unsigned top = (cfg->max_level >= 1u && cfg->max_level <= SHENG_GPU_TOP) ? cfg->max_level : SHENG_GPU_TOP;
     const unsigned tfloor = (cfg->thermal_floor >= 1u && cfg->thermal_floor <= cfg->floor) ? cfg->thermal_floor : cfg->floor;
-    const bool demand_for_wake = in->touch_active ||
-        (in->sum_ns > 0ull && in->sum_busy * 1000ull >= in->sum_ns * SHENG_GPU_WAKE_BUSY_PM) ||
-        in->sum_busy >= SHENG_GPU_WAKE_JOB_NS;
-
     if (in->sum_busy * 100ull >= in->sum_ns * 85ull || in->run_ns >= 50000000ull) {
         out.want = top;
         out.reason = 1u;
@@ -345,12 +335,11 @@ static inline ShengGpuDcvsDecision sheng_gpu_dcvs_decide(
     if (cfg->allow_boost && in->touch_active) {
         out.want = top;
         out.reason = 5u;
-    } else if (cfg->allow_boost && in->wake_active && demand_for_wake) {
-        const uint64_t wake_mhz = (uint64_t)sheng_gpu_mhz[in->cur] * 2ull > 578ull ? (uint64_t)sheng_gpu_mhz[in->cur] * 2ull : 578ull;
-        unsigned wake = sheng_gpu_level_for(wake_mhz);
-        if (wake > top) wake = top;
-        if (out.want < wake) {
-            out.want = wake;
+    } else if (cfg->allow_boost && in->boost_mhz) {
+        unsigned boost = sheng_gpu_level_for(in->boost_mhz);
+        if (boost > top) boost = top;
+        if (out.want < boost) {
+            out.want = boost;
             out.reason = 6u;
         }
     }
