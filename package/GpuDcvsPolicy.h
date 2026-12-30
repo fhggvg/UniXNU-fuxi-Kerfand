@@ -54,7 +54,7 @@ typedef struct {
     bool touch_active;
     uint32_t boost_mhz;         /* lowest frequency while a boost holds (msm_devfreq_boost), 0 without one */
     int32_t gpu_mc;
-    unsigned stock_want;        /* level of the stock governor (GpuPowerProbe.cpp GpuTz), 0 without it */
+    unsigned stock_want;        /* level of a standard governor (GpuPowerProbe.cpp GpuTz, GpuDevfreq), 0 without one */
 } ShengGpuDcvsInput;
 
 typedef struct {
@@ -306,9 +306,7 @@ static inline ShengGpuDcvsDecision sheng_gpu_dcvs_decide(
         }
     }
 
-    if (in->stock_want) {
-        /* no boosts */
-    } else if (cfg->allow_boost && in->touch_active) {
+    if (!in->stock_want && cfg->allow_boost && in->touch_active) {
         out.want = top;
         out.reason = 5u;
     } else if (cfg->allow_boost && in->boost_mhz) {

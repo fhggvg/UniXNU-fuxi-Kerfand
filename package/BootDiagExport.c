@@ -510,9 +510,10 @@ static int unixnu_gpu_level SYSCTL_HANDLER_ARGS {
 extern uint32_t sheng_gpu_governor __attribute__((weak_import));
 extern uint64_t sheng_gpu_clock_sum[4] __attribute__((weak_import));
 extern int32_t sheng_gpu_tz[6] __attribute__((weak_import));
+extern uint32_t sheng_gpu_deadline_boosts __attribute__((weak_import));
 static int unixnu_gpu_governor_control(int set, int value) {
     if (!set) return (int)__atomic_load_n(&sheng_gpu_governor, __ATOMIC_ACQUIRE);
-    if (value < 0 || value > 1) return -2;
+    if (value < 0 || value > 2) return -2;
     __atomic_store_n(&sheng_gpu_governor, (uint32_t)value, __ATOMIC_RELEASE);
     return 0;
 }
@@ -520,7 +521,7 @@ static int unixnu_gpu_governor SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
     return &sheng_gpu_governor ? unixnu_sleep_int(oidp, req, unixnu_gpu_governor_control) : ENOTSUP;
 }
-static const char d_gpu_governor[] BDE_DC = "GPU governor: 1 the stock one in the secure world, 0 load rules";
+static const char d_gpu_governor[] BDE_DC = "GPU governor: 0 load rules, 1 the stock one in the secure world, 2 msm_gpu_devfreq of Linux";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_gpu_governor, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_gpu_governor, "I", d_gpu_governor);
 static int unixnu_gpu_clocks SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
@@ -529,8 +530,8 @@ static int unixnu_gpu_clocks SYSCTL_HANDLER_ARGS {
     char out[192];
     for (unsigned i = 0; i < 4; i++)
         v[i] = req->oldptr ? __atomic_exchange_n(&sheng_gpu_clock_sum[i], 0, __ATOMIC_RELAXED) : __atomic_load_n(&sheng_gpu_clock_sum[i], __ATOMIC_RELAXED);
-    const int n = snprintf(out, sizeof out, "mhz=%llu busy_pm=%llu busy_mhz=%llu busy_us=%llu tz=%d,%d,%d,%d,%d,%d", v[0] ? v[1] / v[0] : 0,
-                           v[0] ? v[2] * 1000 / v[0] : 0, v[2] ? v[3] / v[2] : 0, v[2], sheng_gpu_tz[0], sheng_gpu_tz[1], sheng_gpu_tz[2],
+    const int n = snprintf(out, sizeof out, "mhz=%llu busy_pm=%llu busy_mhz=%llu busy_us=%llu late_boosts=%u tz=%d,%d,%d,%d,%d,%d", v[0] ? v[1] / v[0] : 0,
+                           v[0] ? v[2] * 1000 / v[0] : 0, v[2] ? v[3] / v[2] : 0, v[2], sheng_gpu_deadline_boosts, sheng_gpu_tz[0], sheng_gpu_tz[1], sheng_gpu_tz[2],
                            sheng_gpu_tz[3], sheng_gpu_tz[4], sheng_gpu_tz[5]);
     return SYSCTL_OUT(req, out, (size_t)n + 1);
 }

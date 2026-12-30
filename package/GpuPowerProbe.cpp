@@ -2793,14 +2793,15 @@ volatile uint32_t gGpuHfiReady = 0;
 uint64_t gBoostEnd = 0;
 uint32_t gBoostMHz = 0;
 thread_call_t gDeadlineCall = nullptr;
-uint64_t gRefreshAbs = 0, gDeadlineLeadAbs = 0;
+uint64_t gRefreshAbs = 0, gDeadlineLeadAbs = 0, gDeadlineFrame = 0;
 extern "C" {
 uint32_t sheng_gpu_held_level;               // kern.unixnu_gpu_level: 0 the governor decides
-uint32_t sheng_gpu_governor = 1;             // kern.unixnu_gpu_governor: 1 the stock governor, 0 the load rules of GpuDcvsPolicy.h
+uint32_t sheng_gpu_governor = 2;             // kern.unixnu_gpu_governor: 0 the load rules of GpuDcvsPolicy.h, 1 msm-adreno-tz, 2 msm_gpu_devfreq
 uint64_t sheng_gpu_clock_sum[4];             // since the last read: us, us x MHz, busy us, busy us x MHz
 int32_t sheng_gpu_tz[6];                     // init a0 and version, updates, failed updates, last status and answer
 uint32_t sheng_gpu_deadline_boosts;          // boosts because a frame was late, since boot
 uint64_t sheng_dpu_vblank_last_abs(void) __attribute__((weak_import));
+extern volatile uint64_t native_legacy_fence_wait[2] __attribute__((weak_import));   // NativeLegacyDisplay.cpp
 }
 void gpuBoost(unsigned level, uint64_t now) {
     uint64_t hold = 0;
@@ -2819,7 +2820,8 @@ void gpuWakeGovernor(uint64_t now) {
 }
 // deadline_work of msm_fence.c: the frame is still not done 3 ms before the refresh it is meant for.
 void gpuDeadline(thread_call_param_t, thread_call_param_t) {
-    if (!ringPendingNoMmio()) return;
+    const uint64_t frame = __atomic_load_n(&gDeadlineFrame, __ATOMIC_ACQUIRE);
+    if (!frame || __atomic_load_n(&native_legacy_fence_wait[0], __ATOMIC_ACQUIRE) != frame) return;
     const uint64_t now = mach_absolute_time();
     gpuBoost(native_gpu_dcvs[1], now);
     __atomic_fetch_add(&sheng_gpu_deadline_boosts, 1u, __ATOMIC_RELAXED);
@@ -2828,11 +2830,21 @@ void gpuDeadline(thread_call_param_t, thread_call_param_t) {
 extern "C" void sheng_gpu_note_display_wait(void) {
     const uint64_t now = mach_absolute_time();
     gpuWakeGovernor(now);
-    // msm_fence_set_deadline: the display waits for this frame, its deadline is the next refresh.
+    // msm_fence_set_deadline: the display waits for this frame. Its deadline is the refresh it asked for, the next one without such a time.
+    if (!&native_legacy_fence_wait) return;
+    const uint64_t frame = __atomic_load_n(&native_legacy_fence_wait[0], __ATOMIC_ACQUIRE);
+    if (!frame) return;
     const uint64_t last = &sheng_dpu_vblank_last_abs ? sheng_dpu_vblank_last_abs() : 0u;
     const thread_call_t call = __atomic_load_n(&gDeadlineCall, __ATOMIC_ACQUIRE);
     if (!call || !last || last > now) return;
-    const uint64_t at = last + ((now - last) / gRefreshAbs + 1u) * gRefreshAbs - gDeadlineLeadAbs;
+    uint64_t refresh = (now - last) / gRefreshAbs + 1u;
+    const uint64_t wanted = native_legacy_fence_wait[1];
+    if (wanted > now && wanted - now < gRefreshAbs * 8u) {
+        const uint64_t w = (wanted - last + gRefreshAbs / 2u) / gRefreshAbs;
+        if (w > refresh) refresh = w;
+    }
+    const uint64_t at = last + refresh * gRefreshAbs - gDeadlineLeadAbs;
+    __atomic_store_n(&gDeadlineFrame, frame, __ATOMIC_RELEASE);
     if (at <= now) thread_call_enter(call);
     else thread_call_enter_delayed(call, at);
 }
@@ -3026,6 +3038,23 @@ struct GpuTz {
     }
 };
 GpuTz gTz;
+// msm_gpu_devfreq.c of Linux with devfreq's governor simple_ondemand: every 50 ms the highest frequency above 50 % load, the present one
+// above 40 %, otherwise the frequency that gives 45 %. A frame about to miss its refresh, and work after 50 ms without any, double the
+// frequency for one interval (gpuBoost).
+struct GpuDevfreq {
+    static constexpr uint64_t kPollNs = 50000000, kUp = 50, kDownDifferential = 10;
+    uint64_t busyNs = 0, ns = 0;
+    unsigned update(unsigned cur, uint64_t dNs, uint64_t dBusyNs) {
+        ns += dNs; busyNs += dBusyNs;
+        if (ns < kPollNs) return cur;
+        const uint64_t busy = busyNs / 1000, total = ns / 1000;
+        busyNs = ns = 0;
+        if (busy * 100 > total * kUp) return kGpuTop;
+        if (busy * 100 > total * (kUp - kDownDifferential)) return cur;
+        return sheng_gpu_level_for((busy * kGpuMHz[cur] * 100 + total * (kUp - kDownDifferential / 2) - 1) / (total * (kUp - kDownDifferential / 2)));
+    }
+};
+GpuDevfreq gDevfreq;
 void gpuDcvsThread(void *, wait_result_t) {
     ShengGmuIo &io = gColdDevice.io;
     ShengGpuDcvsConfig baseCfg = sheng_gpu_dcvs_make_config(
@@ -3222,8 +3251,9 @@ void gpuDcvsThread(void *, wait_result_t) {
             gpuMc = native_thermal_now[SHENG_GPU_THERMAL_GROUP_GPU];
         }
         const uint32_t boostMHz = t < __atomic_load_n(&gBoostEnd, __ATOMIC_ACQUIRE) ? __atomic_load_n(&gBoostMHz, __ATOMIC_ACQUIRE) : 0u;
-        const bool stock = gTz.ready && __atomic_load_n(&sheng_gpu_governor, __ATOMIC_ACQUIRE) == 1u;
-        unsigned stockWant = 0;
+        const uint32_t governor = __atomic_load_n(&sheng_gpu_governor, __ATOMIC_ACQUIRE);
+        const bool stock = gTz.ready && governor == 1u;
+        unsigned stockWant = governor == 2u ? gDevfreq.update(cur, ns, busyNs) : 0u;
         if (stock) {
             stockWant = cur;
             if (active && gTz.slumber) {
@@ -3241,7 +3271,7 @@ void gpuDcvsThread(void *, wait_result_t) {
         const ShengGpuDcvsInput dcvsIn = {
             cur, hold, spanActive, active, busyActive,
             sumBusy, sumNs, need, peak, runNs, quietNs,
-            t < touchEnd, boostMHz, gpuMc, stockWant
+            t < touchEnd, stock ? 0u : boostMHz, gpuMc, stockWant
         };
         ShengGpuDcvsDecision dec = sheng_gpu_dcvs_decide(&cfg, &dcvsIn, &dcvsState);
         // kern.unixnu_gpu_level holds one level for a measurement; overheating still lowers it.
