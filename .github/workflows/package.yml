@@ -11,7 +11,7 @@ on:
       use_github_hosted:
         description: "Run on GitHub-hosted macos-26 instead of the self-hosted unixnu-32g runner"
         type: boolean
-        default: false
+        default: true
       ram:
         description: "UEFI RAM memory-map target (default: 12gb for 12+256GB Xiaomi 13)"
         type: choice
@@ -44,7 +44,7 @@ on:
       root_image:
         description: "Also build Android sparse userdata root image (userdata-root-sparse.img)"
         type: boolean
-        default: false
+        default: true
       data_seed_url:
         description: "Optional original data.dbr URL for an existing installation; otherwise use the saved cache"
         type: string
