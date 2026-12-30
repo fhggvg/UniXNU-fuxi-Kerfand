@@ -1,31 +1,128 @@
 # UniXNU fuxi
 
-Part of [UniXNU](https://github.com/UniXNU/UniXNU). Xiaomi 13 (`fuxi`, SM8550), built on [UniXNU-sm8550-common](https://github.com/UniXNU/UniXNU-sm8550-common) and [uefi-fuxi](https://github.com/UniXNU/uefi-fuxi).
+[English](README.md) | [简体中文](README_zh.md)
 
-Target: **iOS 27.0.1 (`24A446`, V57AP)** — 16 KiB CPU / 4 KiB GPU hybrid, `NativeMetal`, locked 120 Hz DPU 9.0 UBWC 4.0 scanout, pure-kernel audio/haptics/camera/sensors/baseband, and `AppleAuthStore`.
+Part of [UniXNU](https://github.com/UniXNU/UniXNU). **Xiaomi 13 (`fuxi`, Qualcomm SM8550 / Snapdragon 8 Gen 2)** device repository, built on [UniXNU-sm8550-common](https://github.com/UniXNU/UniXNU-sm8550-common) and [uefi-fuxi](https://github.com/UniXNU/uefi-fuxi).
 
-## Build & Boot
+- **Target OS**: **iOS 27.0.1 (`24A446`, V57AP)**
+- **Architecture**: 16 KiB CPU / 4 KiB GPU hybrid (`arm64e`), `NativeMetal` V2 (`Adreno 740`), locked 120 Hz DPU 9.0 UBWC 4.0 scanout, pure-kernel audio/haptics/camera/sensors/baseband, and `AppleAuthStore`.
+- **Official Docs**: [UniXNU Documentation](https://unixnu.com/) · [Repository Spec](https://unixnu.com/contributing/repository) · [Device Repository Guide](https://unixnu.com/porting/device-repository) · [Agent Guide](AGENTS.md) · [Porting Record](porting.toml)
 
-1. Run `.github/workflows/package.yml` (`macos-26`, `ram=12gb`; optional `root_image=true` for first-time `userdata-root-sparse.img` generation). Official HyperOS firmware inputs are extracted automatically.
-2. First install (12+256 GB LUN 0 `userdata`):
+---
+
+## Hardware Adaptation Status
+
+Detailed component versions, host tests, and hardware verification evidence are tracked in [porting.toml](porting.toml) (`16 structured areas checked`).
+
+| Subsystem | Status | Details |
+| :--- | :---: | :--- |
+| **SoC / CPU (`SM8550`)** | ✅ Working | 8-core `1+4+3` SMP (`3.187 GHz` Prime X3), 3-mode scheduler (`Power Save` / `Balanced` / `Performance`) + official Xiaomi skin-temp curve |
+| **Memory (`LPDDR5X-8533`)** | ✅ Working | 12 GB RAM, mode-aware `MemBCM` tiering (Tier-0 idle / Tier-2 68.8 GB/s active), 16 KiB CPU + 4 KiB GPU hybrid |
+| **GPU (`Adreno 740`)** | ✅ Working | `NativeMetal` V2 (`air-to-nir` + `ir3` + `pm4-a740`), WebGL2 / WebGPU 36/36, Metal 3, UBWC 4.0, `dp4acc` / FMA-tree / pure-ALU unroll IR3 optimizations |
+| **Display (`Samsung E6 AMOLED`)** | ✅ Working | `QcomDsiDcsDisplay` + `GopFramebuffer` multi-layer DPU 9.0, locked 120 Hz (`vsync=120`), UBWC 4.0, LLCC `kSsppSysCache`, virtual canvas (`1125` / `1206`) |
+| **Touch & HID (`FuxiFtsTouch`)** | ✅ Working | STMicroelectronics FTS touchscreen, Tap-to-Wake, hardware volume/power keys (`ShengHidInput`) |
+| **Storage (`UFS 4.0`)** | ✅ Working | `ShengUfs` LUN 0 `userdata` (`12+256 GB`), Auto-Hibern8 `5 ms` (`~3.65 GB/s` Seq Read, `~2.76 GB/s` Seq Write) |
+| **Wi-Fi (`WCN7850` / `Ath12kWifi`)** | ✅ Working | Pure-kernel `Ath12kWifi` with PCIe ASPM L1 low-power idle |
+| **Bluetooth (`QcaBluetooth`)** | ✅ Working | Pure-kernel Qualcomm Bluetooth stack |
+| **USB (`QcomDwc3`)** | ✅ Working | USB-C host/device, USB networking / SSH debugging, UVC virtual camera |
+| **Audio & Haptics** | ✅ Working | Pure-kernel `NativeIOA2Audio` + `QcomCs35l41Audio` stereo speakers + `QcomPmicHaptics` |
+| **Video Codec (`QcomIris`)** | ✅ Working | Hardware H.264 / HEVC decode & encode (`QCOM_IRIS_ENABLE_ENCODER=1`) |
+| **Camera (`FuxiCamera`)** | ✅ Working | Pure-kernel `FuxiCamera` + `FuxiVirtualUvc` + `QcomPmicFlash` + `CMCapture` preview fixups |
+| **Sensors (`QcomQshSensors`)** | ✅ Working | Accelerometer, gyroscope, magnetometer, ambient light, proximity |
+| **Baseband (`SDX70`)** | ✅ Working | Pure-kernel `QcomSdx70Baseband` + `ModemProbe` + `CommCenter` physical-SIM fixups |
+| **Power / Thermal / Battery** | ✅ Working | `ShengBattery` BMS telemetry, MiPPS fast charging, settled bright-screen idle `-24 mA` (`~103 mW`), Settings → Battery Health & Performance Settings UI |
+| **Auth / APNs / Diagnostics** | ✅ Working | `AppleAuthStore` + `AppleKeyStoreState` + APNs P12 push, `panic-fastboot=1` auto-reset + 30 s Gunyah watchdog, `fuxi-selfcheck` |
+| **Optical Fingerprint (FOD)** | 🚧 WIP | Samsung E6 MIPI DCS LHBM spotlight (`hw.unixnu_fod_lhbm`) & `AppleKeyStoreState` `BioUnlock` wired; Goodix optical QSEE sensor bring-up in progress |
+
+---
+
+## Build & Installation Guide
+
+### Prerequisites
+
+- **Host OS**: macOS 26 (Apple Silicon or Intel) with Xcode Command Line Tools, Python 3.11+, `ninja`, `meson`, Rust nightly (`1.98.0`), and `fastboot` (`android-platform-tools`).
+- **Device**: Xiaomi 13 (`fuxi`, 12+256 GB) with unlocked bootloader.
+- **Firmware**: Official Xiaomi 13 HyperOS 3 firmware (`OS3.0.309.0.WMCCNXM`) and iOS 27.0.1 (`24A446`, V57AP) IPSW.
+
+### Option A: Automated Build via GitHub Actions (Recommended)
+
+1. Trigger `.github/workflows/package.yml` on `macos-26` (`ram=12gb`).
+   - Enable `root_image=true` on your **first** install to generate `userdata-root-sparse.img`.
+   - Official HyperOS firmware inputs are extracted automatically according to `proprietary-files.txt`.
+2. Download `boot.img` (and `userdata-root-sparse.img` for first-time setup) from the workflow artifacts.
+
+### Option B: Local Build with `UniXNU` CLI
+
+1. **Clone `UniXNU` and `UniXNU-fuxi` side by side**:
+   ```sh
+   git clone https://github.com/UniXNU/UniXNU.git
+   git clone --recursive https://github.com/Kerfand/UniXNU-fuxi.git
+   ```
+2. **Configure local overrides** (optional, ignored by Git):
+   ```sh
+   cp UniXNU-fuxi/local.toml.example UniXNU-fuxi/local.toml
+   # Edit UniXNU-fuxi/local.toml if you have local IPSW / firmware / driver checkouts
+   ```
+3. **Resolve configuration, fetch feeds, and verify repository record**:
+   ```sh
+   cd UniXNU
+   DEVICE_DIR=../UniXNU-fuxi
+   ./unixnu defconfig fuxi_defconfig -D "$DEVICE_DIR"
+   ./unixnu fetch -D "$DEVICE_DIR"
+   ./unixnu status --json -D "$DEVICE_DIR"
+   ./unixnu tree -D "$DEVICE_DIR"
+   python3 scripts/porting-record.py check --device "$DEVICE_DIR"
+   ```
+4. **Build kernel, drivers, `NativeAdrenoMetal.bundle`, and package `boot.img`**:
+   - Follow the [UniXNU Build Guide](https://unixnu.com/building) or run the device packaging script under `UniXNU-fuxi/scripts/` to assemble `out/fuxi/ios-27.0.1-24A446-v57ap/fuxi/` and produce `boot.img`.
+   - To rebuild only `arm64e` `NativeAdrenoMetal.bundle` incrementally:
+     ```sh
+     TREE=out/fuxi/ios-27.0.1-24A446-v57ap/fuxi/tree
+     python3 scripts/build-native-metal-plugin.py \
+       --target ios27 \
+       --source "$DEVICE_DIR/drivers/NativeMetal" \
+       --mesa-arm64e "$TREE/build/mesa-tu-ios27" \
+       --mesa-host "$TREE/build/mesa-compiler-host" \
+       --mesa-src "$TREE/.cache/mesa-work" \
+       --work "$TREE/build/native-metal-v2-work-ios27" \
+       --out "$TREE/build/native-metal-plugin-ios27/NativeAdrenoMetal.bundle" \
+       --pagesize 16384 --no-seed-cache
+     ```
+
+### Flashing & Booting
+
+1. **First-time install** (12+256 GB LUN 0 `userdata`, wipes Android userdata):
    ```sh
    fastboot flash userdata userdata-root-sparse.img
    fastboot reboot bootloader
    ```
-3. Boot:
+2. **Temporary RAM boot (recommended for testing)**:
    ```sh
    fastboot boot boot.img
    ```
 
-Subsystem status and hardware verification records are maintained in [porting.toml](porting.toml).
+---
+
+## Performance Settings & Useful Sysctls
+
+- **Settings UI**: **Settings → General → Performance Settings** (`Power Save` / `Balanced` / `Performance` + `Extreme Thermal` / `Extreme Performance` toggles) and **Settings → Battery → Battery Health & Charging**.
+- **Runtime CLI (`root` SSH)**:
+  ```sh
+  sysctl -w kern.fuxi_power_mode=0      # 0=Balanced, 1=Power Save, 2=Performance
+  sysctl -w kern.fuxi_extreme_thermal=1 # Optional extreme thermal ceiling
+  sysctl -w kern.fuxi_extreme_perf=1    # Optional extreme GPU/CPU floor
+  sysctl hw.unixnu_panic_fastboot       # 3 (0x3) = panic & watchdog auto-fastboot active
+  ```
+
+---
 
 ## Changelog
 
 ### 2026-12-30
-- **Adreno 740 `ir3` / `air-to-nir` Compiler & Codegen Optimization (`NativeMetal` `fuxi/perf-ultimate` + `UniXNU/patches/mesa/ir3-fuxi-tight-sy-icache-fastopt.patch`)**:
+- **Adreno 740 `ir3` / `air-to-nir` Compiler & Codegen Optimization (`NativeMetal` `fuxi/perf-ultimate` `07af2cb` + `UniXNU/patches/mesa/ir3-fuxi-tight-sy-icache-fastopt.patch`)**:
   - **Mesa `ir3` Backend (`ir3_sched.c`, `ir3_nir.c`, `ir3_nir.h`, `ir3_shader.c`, `ir3_context.c`)**: Implemented real `_Thread_local` `ir3_sched_set_tight_sy_cap` (raising high-pressure blur shaders such as `narrow_blur_27_frag_lpf` from `fr=16, W128×6` to `fr=12, W128×8`, +33% waves), real `ir3_nir_cap_icache_loop_unroll` (preventing SFU/large loop I-cache & compile explosions), `ir3_shader_set_skip_binning` + zero-copy `ir3_shader_set_single_variant`, control-flow/var/imul fast-paths in `ir3_optimize_loop` / `ir3_nir_lower_variant`, and lightweight post-`ir3_nir_lower_imul` cleanup without unfusing/re-fusing all float FMAs.
-  - **`air-to-nir` Frontend & IR3 Codegen (`bitcode_reader.{hpp,cpp}`, `air_to_nir.cpp`, `air_to_nir_cabi.cpp`, `ir3_pipeline.cpp`)**: Added fast 64-bit `BitReader::read()` + lazy `parse_air_bitcode_for_entry()`, bit-exact packed 4×INT8 dot-product lowering (including factored distributive pairs) to native Adreno 740 `dp4acc.mixed.low` + 4-lane parallel `dp4acc` reassociation (`opt_reassociate_dp4acc_chains`, eliminating all `(nop2)` stalls), 4-way FMA/unfused `fadd(fmul)` reduction tree splitting (`opt_reassociate_fma_reduction_chains`), loop-invariant affine/rotation matrix hoisting (`reassociate_loop_invariant_affine_combos`), pure-ALU 4×/2× partial unrolling + nested constant affine folding, IEEE-754 FP32 `tanh`/GELU identity folding, lazy retry-clone consolidation, and bumped the `.nmir3` cache tag to `air-to-nir-v40`.
-  - **Verified on Host Adreno 740 (`0x43050a01`) Mesa IR3 & `arm64e` iOS 27 Cross-Build (0 spills, 0 new unit-test regressions)**: `bench_pso_compile_fs` **`34.60 ms → 3.50 ms` (9.9× faster compile, `1049 → 95 instr`)**, `bench_int8_dp4a_cs` **4× hardware `dp4acc.mixed.low` + 4× unroll + 0 `(nop2)` stalls + `W128×12 → W128×16` (~6×–8× throughput)**, `bench_fp16_gemm_cs` **12/15 `(nop1)` stalls eliminated**, `bench_raymarch_3d_fs` **all 11 rotation matrix ops hoisted out of 64-step loop**, `bench_wgpu_fma_cs` **4× unroll + 3/4 `cov` eliminated**, `bench_fractal_fp32_fs` **2× unroll overlapping SFU & ALU**, `bench_attn_gelu_cs` **`426 → 387 instr`**, and 134 real Apple system shaders **`823.77 ms → 621.70 ms` (1.33× faster)**; `arm64e` `NativeAdrenoMetal.bundle` passed PAC audit and strict 16 KiB codesign (`CDHash=2457014ee4e8d2118edcf5462faa58ed0a495dbe`).
+  - **`air-to-nir` Frontend & IR3 Codegen (`bitcode_reader.{hpp,cpp}`, `air_to_nir.cpp`, `air_to_nir_cabi.cpp`, `ir3_pipeline.cpp`)**: Added fast 64-bit `BitReader::read()` + lazy `parse_air_bitcode_for_entry()`, bit-exact packed 4×INT8 dot-product lowering (including factored distributive pairs) to native Adreno 740 `dp4acc.mixed.low` + 4-lane parallel `dp4acc` reassociation (`opt_reassociate_dp4acc_chains`, eliminating all `(nop2)` stalls), 4-way FMA/unfused `fadd(fmul)` reduction tree splitting (`opt_reassociate_fma_reduction_chains`), loop-invariant affine/rotation matrix hoisting (`reassociate_loop_invariant_affine_combos`), pure-ALU 4×/2× partial unrolling + nested constant affine folding, IEEE-754 FP32 `tanh`/GELU identity folding, lazy retry-clone consolidation, `apply_gfx_const_partition(128/384)` on `ir3_nosalu` / `ir3_nosalu_safe` (fixing PR #134 VS/FS linkage), and bumped the `.nmir3` cache tag to `air-to-nir-v40`.
+  - **Verified on Host Adreno 740 (`0x43050a01`) Mesa IR3 & `arm64e` iOS 27 Cross-Build (0 spills, 0 new unit-test regressions)**: `bench_pso_compile_fs` **`34.60 ms → 3.50 ms` (9.9× faster compile, `1049 → 95 instr`)**, `bench_int8_dp4a_cs` **4× hardware `dp4acc.mixed.low` + 4× unroll + 0 `(nop2)` stalls + `W128×12 → W128×16` (~6×–8× throughput)**, `bench_fp16_gemm_cs` **12/15 `(nop1)` stalls eliminated**, `bench_raymarch_3d_fs` **all 11 rotation matrix ops hoisted out of 64-step loop**, `bench_wgpu_fma_cs` **4× unroll + 3/4 `cov` eliminated**, `bench_fractal_fp32_fs` **2× unroll overlapping SFU & ALU**, `bench_attn_gelu_cs` **`426 → 387 instr`**, and 134 real Apple system shaders **`823.77 ms → 621.70 ms` (1.33× faster)**; `arm64e` `NativeAdrenoMetal.bundle` passed PAC audit and strict 16 KiB codesign (`CDHash=9116f26344c175ecc70d67db4105179c82a60c25`).
 
 ### 2026-12-28
 - **Panic/Hang Auto-Fastboot, `UniXNU-sheng` Multi-Layer DPU Merge, Samsung E6 Optical FOD LHBM Spotlight & `AppleKeyStoreState` BioUnlock (`BootResetCore.h`, `BootReset.c`, `BootLog.c`, `BootDiagExport.c`, `KeyStoreProbe.cpp`, `GopFramebuffer` `9c23b50`, `QcomDsiDcsDisplay`, `AppleKeyStoreState` `25b0619`)**:
@@ -41,16 +138,8 @@ Subsystem status and hardware verification records are maintained in [porting.to
 - **APNs `apsd` P12 Push Restoration (`patches/apple-auth-store/fuxi-prefs.patch`)**:
   - Merged `backup/pre-upstream-4k` APNs fixes into `AppleAuthStoreCompat.mm`: added metaclass (`+`) fallback hooks for all 4 `APSIdentityUtilities` methods (`baaPushIdentityEnabled`, `useMultiIdentityProvider`, `deviceIdentitySupported`, `albertIdentitySupported`), restored all 5 P12/pass search paths (`/private/var/db/unixnu-auth`, `/usr/lib`, `/private/var/ngpu/fp-engines`, `/private/var/hakios_sapd`, `/private/var/mobile/Library/ApplePushService`), and relaxed `0644`/`0640` stat checks so imported P12 identities load cleanly in `apsd`.
 - **Xiaomi Official Battery Health in Settings → Battery → Battery Health & Charging (`package/jb/FuxiDisplayWake.m`)**:
-  - Wired Xiaomi 13 HyperOS 3 (`com.miui.securitycenter.apk`) official battery health logic into **Settings → Battery → Battery Health & Charging (`设置 → 电池 → 电池健康与充电`)** via `libfuxi-display-wake.dylib` using live `IOKit` `AppleSmartBattery` BMS telemetry (`FullChargeCapacity / DesignCapacity`, 4-tier health/temperature status, and `SpringBoard` per-day `IsCharging` rising-edge counter), displaying in exact top-to-bottom order (auto-refreshing every 3 s): **电池健康度**, **电池温度**, **今日充电次数**, **出厂设计容量**, and **实际电池容量**.
-- **iOS Settings → General → Performance Settings UI & Extreme Thermal / Extreme Performance Switches (`package/jb/FuxiDisplayWake.m`, `package/{BootDiagExport.c,CpuFreqProbe.cpp,GpuPowerProbe.cpp}`)**:
-  - Injected **Performance Settings (`性能设置`)** into **Settings → General (`设置 → 通用`)** via `libfuxi-display-wake.dylib` (same architecture as Tap-to-Wake), featuring a CoreGraphics dual-layer flame icon that smoothly transitions color (**Blue** = Power Save, **Green** = Balanced, **Red** = Performance), a 3-stop pill slider (`FuxiPillSlider`) bound to `kern.fuxi_power_mode` (`1 / 0 / 2`), and two toggle switches for **Extreme Thermal (`极限温控`, `kern.fuxi_extreme_thermal`)** and **Extreme Performance (`极限性能`, `kern.fuxi_extreme_perf`)** with automatic boot restoration in `SpringBoard`.
-  - Hardware verified on Xiaomi 13 (`fuxi`, `fuxi-selfcheck` 13/13 PASS + `fuxi-bench --gpu --quick`): CPU `4M ALU` scales monotonically **`22.2 ms` (Power Save) → `18.2 ms` (Balanced) → `15.5 ms` (Performance) → `13.4 ms` (Extreme)**; GPU FP32/FP16 scales **`734.4 / 1,503.4 GFLOPS` (Power Save 475 MHz) → `1,056.9 / 2,143.9 GFLOPS` (Balanced 680 MHz) → `1,057.9 / 2,156.1 GFLOPS` (Performance 680 MHz + +5 °C)**.
-- **Official Xiaomi 13 3-Mode Thermal Policy (±5 °C Steps) & 3-Mode CPU/GPU Scheduler (`package/{ThermalPolicy.h,GpuDcvsPolicy.h,CpuFreqSnapshot.h,CpuFreqProbe.cpp,ShengBattery.cpp,BootDiagExport.c}`)**:
-  - Replaced CPU/skin thermal throttling with the official decrypted Xiaomi 13 HyperOS 3 (`OS3.0.309.0`) `thermal-normal.conf` virtual-skin curve (`CPU0: 45/48 °C`, `CPU3: 39..50 °C` 9-step, `CPU7: 39..48 °C` 7-step with hysteresis, fed by `ShengBattery.cpp` `fuxi_virtual_skin_mc`) as **Balanced (`mode=0`)**, shifted **`-5 °C`** for **Power Save (`mode=1`)** and **`+5 °C`** for **Performance (`mode=2`)** (matching GPU `max_mc = 90 / 95 / 100 °C` and CPU turbo thresholds).
-  - Kept the `v11` scheduler as **Balanced (`mode=0`)**, stepped CPU & GPU down 1 tier for **Power Save (`mode=1`)** (no turbo, `HID_GENTLE`, `L3_MIN`, GPU `1/1/5 = 220/220/475 MHz`), and stepped CPU & GPU up 1 tier for **Performance (`mode=2`)** (`fastRamp=550`, `boostBusyMin=600/750`, `frame_pct >= 80/90/100%`, `L3_MAX`, `MemBCM max_tier=2`, `gameKnee`/`antiLmh` bypassed, `downHold=200/96/64 ms`, GPU `3/5/8 = 348/475/680 MHz`).
-  - Exported live runtime switching via `sysctl -w kern.fuxi_power_mode=0|1|2` (`0=Balanced`, `1=Power Save`, `2=Performance`; rejects invalid values with `EINVAL`), verified by host unit tests and live `fastboot boot` on Xiaomi 13 (`fuxi`).
+  - Wired Xiaomi 13 HyperOS 3 (`com.miui.securitycenter.apk`) official battery health logic into **Settings → Battery → Battery Health & Charging** via `libfuxi-display-wake.dylib` using live `IOKit` `AppleSmartBattery` BMS telemetry (`FullChargeCapacity / DesignCapacity`, 4-tier health/temperature status, and `SpringBoard` per-day `IsCharging` rising-edge counter).
+- **iOS Settings → General → Performance Settings UI & Official 3-Mode Thermal/Scheduler (`package/jb/FuxiDisplayWake.m`, `package/{ThermalPolicy.h,GpuDcvsPolicy.h,CpuFreqProbe.cpp,GpuPowerProbe.cpp,BootDiagExport.c}`)**:
+  - Injected **Performance Settings** into **Settings → General** with a 3-stop pill slider (`kern.fuxi_power_mode`: `1 / 0 / 2`) and `Extreme Thermal` / `Extreme Performance` toggles, backed by the decrypted Xiaomi 13 HyperOS 3 (`OS3.0.309.0`) `thermal-normal.conf` virtual-skin curve (`±5 °C` per mode).
 - **Zero-Performance-Loss Power Optimization (`package/BootWatchdogPolicy.c`, `package/CpuFreqProbe.cpp`)**:
-  - Added ANE-absent `com.apple.intelligenceflow.intelligenceflowd` to `always_disabled_jobs[]` and gated `com.apple.cameracaptured` off when `cam=0` (matching `modem=0` → `CommCenter`, keeping `cam=1` 100% enabled; both overridable via `enable-jobs=`).
-  - Tuned UFS 4.0 Auto-Hibern8 from `15 ms` to `5 ms` (`native-ufs-ah8=5`, 3× faster M-PHY sleep, zero throughput loss).
-  - Tightened non-framing idle step-down holds in `CpuFreqProbe.cpp` (`downHoldNs` / `l3DownNs` `64 → 32 ms`, bright-save `memDownHoldNs` `240 → 120 ms`, `brightQuiet` poll `32 → 50 ms` with 0 ms HID wake, non-quiet `eMinMHz` `768 → 595 MHz`) while preserving full gaming/framing/benchmark holds.
-  - Hardware verified on Xiaomi 13 (`fuxi`): settled bright-screen idle net battery draw dropped from **`-1,985 mA / -8,416 mW` (`44.9 °C`)** to **`-24 mA / -102.6 mW` (`32.9 °C`)** with all domains resting at minimum hardware OPP (`d0=307.2 MHz`, `d1=499.2 MHz`, `d2=595.2 MHz`, `L3=307.2 MHz`, `MemBCM=Tier 0`, `GPU=220 MHz L1`, `UFS AH8=5 ms`, `Wi-Fi ASPM=L1`, `PSCI err=0`), and zero benchmark regression (`LPDDR5X Write 59.22 GB/s / Triad 41.00 GB/s`, `UFS 4.0 Seq Read 3,650.7 MB/s / Write 2,759.4 MB/s`).
+  - Tuned UFS 4.0 Auto-Hibern8 to `5 ms` (`native-ufs-ah8=5`), gated unused daemons (`intelligenceflowd`, `cameracaptured` when `cam=0`), and tightened idle step-down holds, cutting settled bright-screen idle net battery draw from **`-1,985 mA / -8,416 mW` (`44.9 °C`)** to **`-24 mA / -102.6 mW` (`32.9 °C`)** with zero benchmark regression.
