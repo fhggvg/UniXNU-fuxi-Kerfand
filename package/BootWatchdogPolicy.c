@@ -71,7 +71,7 @@ char PE_builtin_boot_args[] =
     "sched_preemption_disable_debug_mode=0 interrupt-masked-debug-mode=0 validation_disables=0x11040 "
     "timebase-user=1 cs-lazy=1 boot-payload-release=1 "
     "thermal=1 thermal-ms=100 cpufreq-boost=1 gpu-pool=0 "
-    "gpu-dcvs-boost-ms=100 gpu-dcvs-hid-boost=1 "
+    "gpu-dcvs-boost-ms=100 gpu-dcvs-hid-boost=1 gpu-dcvs-display-wake=1 "
     "vsync-fixed=1 kernel_stack_pages=2 acm_fastsim=1 "
     "wifi-aspm=1 native-ufs-ah8=15 armcpu-psci-idle=2 armcpu-edge=1 armcpu-spi-mask=7 "
     "exec-env=iconservicesagent:CI_ENABLE_MPS=0 ci-mps=0 "
