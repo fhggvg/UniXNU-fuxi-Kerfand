@@ -182,6 +182,7 @@ static int cmdHelp(int argc, char **argv) {
         "  openapp [--no-unlock] <bid> Launch iOS app (wakes/unlocks via FBS by default)\n"
         "  tap <x> <y> [hold_ms]       Inject touch tap (pixels or 0..1 normalized coords)\n"
         "  swipe <x1> <y1> <x2> <y2> [ms] Inject touch drag/swipe gesture\n"
+        "  button home                 Press the Home button\n"
         "  screenshot [path|-]         Capture LCD via CARenderServerRenderDisplay (PPM P6)\n"
         "  cpusample <pid> [s] [hz]    Sample running threads (CPU use and stacks)\n"
         "  vmread <pid> <addr> [n]     Dump n bytes of a process (hex address, 8-byte words)\n"
@@ -1837,6 +1838,35 @@ static int cmdSwipe(int argc, char **argv) {
     }
 }
 
+// The Home button as a keyboard's Consumer page Menu key (HID usage 0x0c/0x40), which SpringBoard takes on every device.
+static int cmdButton(int argc, char **argv) {
+    if (argc < 2 || strcmp(argv[1], "home") != 0) {
+        fputs("usage: button home\n", stderr);
+        return 2;
+    }
+    void *h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY | RTLD_LOCAL);
+    if (!h) h = RTLD_DEFAULT;
+    CFTypeRef (*key)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, bool, uint32_t) =
+        (CFTypeRef (*)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, bool, uint32_t))dlsym(h, "IOHIDEventCreateKeyboardEvent");
+    fx_hid_api hid;
+    CFTypeRef client = key && loadHidApi(&hid) ? hid.ClientCreate(kCFAllocatorDefault) : NULL;
+    if (!client) {
+        fputs("button: no HID event client\n", stderr);
+        return 1;
+    }
+    for (int down = 1; down >= 0; --down) {
+        CFTypeRef e = key(kCFAllocatorDefault, mach_absolute_time(), 0x0cu, 0x40u, down != 0, 0u);
+        if (e) {
+            if (hid.SetSenderID) hid.SetSenderID(e, 0x8000000817319372ULL);
+            hid.ClientDispatch(client, e);
+            CFRelease(e);
+        }
+        sleepMs(60);
+    }
+    CFRelease(client);
+    return 0;
+}
+
 static NSString *resolveIOSurfKey(void *iosLib, const char *symName, NSString *fallback) {
     CFStringRef *p = (CFStringRef *)dlsym(iosLib, symName);
     return (p && *p) ? (__bridge NSString *)(*p) : fallback;
@@ -2303,6 +2333,7 @@ static const builtin_entry kBuiltins[] = {
     {"openapp",   cmdOpenApp},
     {"tap",       cmdTap},
     {"swipe",     cmdSwipe},
+    {"button",    cmdButton},
     {"screenshot", cmdScreenshot},
     {"reboot-fastboot", cmdRebootFastboot},
     {"camdbg",    cmdCamdbg},
