@@ -242,3 +242,7 @@ extern "C" void fuxi_sleep_probe(void) {
         sheng_sleep_stats[0] = -5;
     }
 }
+
+extern "C" bool sheng_display_standby_mmio_ready(void) {
+    return true;
+}

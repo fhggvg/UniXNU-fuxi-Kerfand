@@ -8,6 +8,7 @@
 #import <Metal/Metal.h>
 #include <dlfcn.h>
 #include <mach/mach_time.h>
+#include <notify.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <os/log.h>
@@ -2910,6 +2911,100 @@ static void fuxiStartBootShaderIntegrityCheck(void) {
     });
 }
 
+/* ---- Optical FOD Spotlight HUD (SpringBoard, Xiaomi 13 Samsung E6 LHBM) ---- */
+@interface FuxiFodSpotlightHUD : NSObject
+@property (nonatomic, strong) UIWindow *window;
+@property (nonatomic, strong) UIView *ringView;
+@property (nonatomic, strong) UIView *spotView;
+- (void)applyState:(uint64_t)state;
+@end
+
+@implementation FuxiFodSpotlightHUD
+
+- (void)ensureWindow {
+    if (self.window) return;
+    UIWindowScene *scene = nil;
+    for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
+        if ([s isKindOfClass:[UIWindowScene class]]) {
+            scene = (UIWindowScene *)s;
+            if (s.activationState == UISceneActivationStateForegroundActive) break;
+        }
+    }
+    CGRect bounds = scene ? scene.coordinateSpace.bounds : [UIScreen mainScreen].bounds;
+    UIWindow *win = scene ? [[UIWindow alloc] initWithWindowScene:scene]
+                          : [[UIWindow alloc] initWithFrame:bounds];
+    win.windowLevel = UIWindowLevelAlert + 600.0;
+    win.backgroundColor = [UIColor clearColor];
+    win.userInteractionEnabled = NO;
+    win.hidden = YES;
+
+    /* Xiaomi 13 calibrated optical FOD sensor center: (540, 2150) on 1080x2400, diameter 196 px */
+    CGFloat diam = bounds.size.width * (196.0 / 1080.0);
+    if (diam < 56.0) diam = 56.0;
+    CGFloat cx = bounds.size.width * 0.5;
+    CGFloat cy = bounds.size.height * (2150.0 / 2400.0);
+    CGRect circleFrame = CGRectMake(cx - diam * 0.5, cy - diam * 0.5, diam, diam);
+
+    UIView *ring = [[UIView alloc] initWithFrame:circleFrame];
+    ring.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+    ring.layer.cornerRadius = diam * 0.5;
+    ring.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.85].CGColor;
+    ring.layer.borderWidth = 2.5;
+    ring.userInteractionEnabled = NO;
+    [win addSubview:ring];
+
+    /* 100% pure #FFFFFF solid spotlight circle for Samsung E6 1000-nit LHBM illumination */
+    UIView *spot = [[UIView alloc] initWithFrame:circleFrame];
+    spot.backgroundColor = [UIColor whiteColor];
+    spot.layer.cornerRadius = diam * 0.5;
+    spot.userInteractionEnabled = NO;
+    spot.hidden = YES;
+    [win addSubview:spot];
+
+    self.window = win;
+    self.ringView = ring;
+    self.spotView = spot;
+}
+
+- (void)applyState:(uint64_t)rawState {
+    uint64_t state = rawState & 0xffULL;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (state == 0) {
+            if (self.window) {
+                self.spotView.hidden = YES;
+                self.ringView.hidden = YES;
+                self.window.hidden = YES;
+            }
+            return;
+        }
+        [self ensureWindow];
+        self.window.hidden = NO;
+        if (state == 2) {
+            self.ringView.hidden = YES;
+            self.spotView.hidden = NO;
+        } else {
+            self.spotView.hidden = YES;
+            self.ringView.hidden = NO;
+        }
+    });
+}
+
+@end
+
+static FuxiFodSpotlightHUD *gFodHud = nil;
+static int gFodHudToken = -1;
+
+static void fuxiStartFodSpotlightHUD(void) {
+    if (gFodHud) return;
+    gFodHud = [[FuxiFodSpotlightHUD alloc] init];
+    notify_register_dispatch("com.fuxi.fp.hud", &gFodHudToken, dispatch_get_main_queue(), ^(int tok) {
+        uint64_t st = 0;
+        notify_get_state(tok, &st);
+        [gFodHud applyState:st];
+    });
+    os_log(OS_LOG_DEFAULT, "[FuxiFodHUD] registered com.fuxi.fp.hud optical spotlight overlay");
+}
+
 __attribute__((constructor))
 static void fuxi_display_wake_init(void) {
     const char *prog = getprogname();
@@ -2921,6 +3016,7 @@ static void fuxi_display_wake_init(void) {
         fuxiWriteKernelWake("kern.fuxi_extreme_thermal", fuxiLoadPref(@"ExtremeThermal", NO) ? 1 : 0);
         fuxiWriteKernelWake("kern.fuxi_extreme_perf", fuxiLoadPref(@"ExtremePerf", NO) ? 1 : 0);
         fuxiStartSpringBoardChargeMonitor();
+        fuxiStartFodSpotlightHUD();
 
         /* Run boot-time shader integrity check once SpringBoard UI scene is up */
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)),

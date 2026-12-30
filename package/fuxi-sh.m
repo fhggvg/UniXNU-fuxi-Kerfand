@@ -179,6 +179,9 @@ static int cmdHelp(int argc, char **argv) {
         "  ps                          List processes (PID, PPID, THR, RSS, CPU, NAME)\n"
         "  sysctl [-w] <key[=val]...> Read or write int sysctl value(s) via sysctlbyname\n"
         "  openapp [--no-unlock] <bid> Launch iOS app (wakes/unlocks via FBS by default)\n"
+        "  openurl <url>               Open URL (e.g. prefs:root=PASSCODE) via LSApplicationWorkspace\n"
+        "  tap <x> <y> [ms]            Inject touch tap (1080x2400 panel pixels)\n"
+        "  swipe <x1> <y1> <x2> <y2> [ms] Inject touch swipe (1080x2400 panel pixels)\n"
         "  screenshot [path|-]         Capture LCD via CARenderServerRenderDisplay (PPM P6)\n"
         "  reboot-fastboot             Mark SDAM48=0x02 and reset into fastboot\n"
         "  sleep <seconds>             Sleep for N seconds\n"
@@ -1801,6 +1804,66 @@ static int cmdCamdbg(int argc, char **argv) {
     return 0;
 }
 
+static int cmdOpenUrl(int argc, char **argv) {
+    if (argc < 2 || !argv[1][0]) {
+        fprintf(stderr, "usage: openurl <url>\n");
+        return 1;
+    }
+    @autoreleasepool {
+        NSURL *url = [NSURL URLWithString:[NSString stringWithUTF8String:argv[1]]];
+        if (!url) { fprintf(stderr, "openurl: invalid URL\n"); return 1; }
+        void *cs = dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY);
+        if (!cs) cs = dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY);
+        (void)cs;
+        Class wsCls = objc_getClass("LSApplicationWorkspace");
+        if (wsCls) {
+            id ws = ((id (*)(id, SEL))objc_msgSend)((id)wsCls, sel_registerName("defaultWorkspace"));
+            SEL sensSel = sel_registerName("openSensitiveURL:withOptions:");
+            if (ws && [ws respondsToSelector:sensSel]) {
+                BOOL ok = ((BOOL (*)(id, SEL, id, id))objc_msgSend)(ws, sensSel, url, nil);
+                printf("openurl: %s -> %s\n", argv[1], ok ? "OK" : "NO");
+                return ok ? 0 : 1;
+            }
+        }
+        fprintf(stderr, "openurl: LSApplicationWorkspace unavailable\n");
+        return 1;
+    }
+}
+
+static int cmdTap(int argc, char **argv) {
+    if (argc < 3 || argc > 4) {
+        fprintf(stderr, "usage: tap <x> <y> [ms]\n");
+        return 1;
+    }
+    char cmd[96];
+    int n = (argc == 4)
+        ? snprintf(cmd, sizeof(cmd), "tap %s %s %s", argv[1], argv[2], argv[3])
+        : snprintf(cmd, sizeof(cmd), "tap %s %s", argv[1], argv[2]);
+    if (n <= 0 || (size_t)n >= sizeof(cmd)) return 1;
+    if (sysctlbyname("hw.unixnu_touch", NULL, NULL, cmd, (size_t)n + 1) != 0) {
+        fprintf(stderr, "tap: hw.unixnu_touch failed: %s\n", strerror(errno));
+        return 1;
+    }
+    return 0;
+}
+
+static int cmdSwipe(int argc, char **argv) {
+    if (argc < 5 || argc > 6) {
+        fprintf(stderr, "usage: swipe <x1> <y1> <x2> <y2> [ms]\n");
+        return 1;
+    }
+    char cmd[96];
+    int n = (argc == 6)
+        ? snprintf(cmd, sizeof(cmd), "swipe %s %s %s %s %s", argv[1], argv[2], argv[3], argv[4], argv[5])
+        : snprintf(cmd, sizeof(cmd), "swipe %s %s %s %s", argv[1], argv[2], argv[3], argv[4]);
+    if (n <= 0 || (size_t)n >= sizeof(cmd)) return 1;
+    if (sysctlbyname("hw.unixnu_touch", NULL, NULL, cmd, (size_t)n + 1) != 0) {
+        fprintf(stderr, "swipe: hw.unixnu_touch failed: %s\n", strerror(errno));
+        return 1;
+    }
+    return 0;
+}
+
 // ---------------------------------------------------------------------------
 // Command dispatch, tokenizer, redirection, pipes, and chaining
 // ---------------------------------------------------------------------------
@@ -1814,6 +1877,9 @@ static const builtin_entry kBuiltins[] = {
     {"ps",        cmdPs},
     {"sysctl",    cmdSysctl},
     {"openapp",   cmdOpenApp},
+    {"openurl",   cmdOpenUrl},
+    {"tap",       cmdTap},
+    {"swipe",     cmdSwipe},
     {"screenshot", cmdScreenshot},
     {"reboot-fastboot", cmdRebootFastboot},
     {"camdbg",    cmdCamdbg},
