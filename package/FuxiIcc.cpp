@@ -595,6 +595,12 @@ extern "C" int fuxi_icc_enable_client(const char *client, int enable) {
     return -ENOENT;
 }
 
+// The UFS driver's votes (ufs-qcom.c __ufs_qcom_set_bus_vote: ufs-ddr, then cpu-ufs).
+extern "C" int native_ufs_bus_vote(int on) {
+    const int ddr = fuxi_icc_enable_client("ufs-ddr", on), cfg = fuxi_icc_enable_client("cpu-ufs", on);
+    return ddr ? ddr : cfg;
+}
+
 extern "C" void fuxi_icc_put(struct fuxi_icc_path *path) {
     if (!path) return;
     IccGuard guard;
