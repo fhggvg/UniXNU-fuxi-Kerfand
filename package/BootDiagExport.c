@@ -270,6 +270,23 @@ static const char d_dpu_autorefresh[] BDE_DC = "1 sends the last frame to the pa
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_dpu_autorefresh, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_dpu_autorefresh, "I", d_dpu_autorefresh);
 static const char d_dpu_tx[] BDE_DC = "Frames sent to the panel";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_dpu_tx, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_dpu_tx, "A", d_dpu_tx);
+extern int armcpu_psci_idle_control(int set, int value) __attribute__((weak_import));
+extern size_t armcpu_psci_idle_text(char *out, size_t size) __attribute__((weak_import));
+static int unixnu_cpu_idle SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &armcpu_psci_idle_control ? unixnu_sleep_int(oidp, req, armcpu_psci_idle_control) : ENOTSUP;
+}
+static int unixnu_cpu_idle_stat SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    char text[768];
+    if (!&armcpu_psci_idle_text) return ENOTSUP;
+    const size_t n = armcpu_psci_idle_text(text, sizeof(text));
+    return n ? SYSCTL_OUT(req, text, n + 1) : ENXIO;
+}
+static const char d_cpu_idle[] BDE_DC = "How idle cores power down (ArmCpuPsciIdle.h armcpu-psci-idle)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpu_idle, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_cpu_idle, "I", d_cpu_idle);
+static const char d_cpu_idle_stat[] BDE_DC = "Power-downs of each core";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpu_idle_stat, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_cpu_idle_stat, "A", d_cpu_idle_stat);
 static const char d_mm[] BDE_DC = "Multimedia rails, display core clock and display auto refresh";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_mm, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_mm, "A", d_mm);
 
