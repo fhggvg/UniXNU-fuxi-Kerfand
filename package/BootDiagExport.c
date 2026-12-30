@@ -390,6 +390,21 @@ static const char d_fuxi_sensors[] BDE_DC = "Sensor hub: demand in us / stream /
 SYSCTL_PROC(_hw, OID_AUTO, fuxi_sensors,
             CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
             unixnu_fuxi_sensors, "A", d_fuxi_sensors);
+extern volatile uint32_t native_xigua_wan[32] __attribute__((weak_import));       // QcomSdx70Baseband
+extern volatile uint32_t native_xigua_wan_irq[4] __attribute__((weak_import));
+static int unixnu_fuxi_wan SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&native_xigua_wan || !&native_xigua_wan_irq) return ENOTSUP;
+    char out[192];
+    const int n = snprintf(out, sizeof(out), "stage=%u error=%u rx_packets=%u rx_buffers=%u tx=%u irq=%u irq_empty=%u attach=%d", native_xigua_wan[1],
+                           native_xigua_wan[2], native_xigua_wan[29], native_xigua_wan[14], native_xigua_wan[16], native_xigua_wan_irq[0],
+                           native_xigua_wan_irq[1], (int)native_xigua_wan_irq[2]);
+    return SYSCTL_OUT(req, out, (size_t)n + 1);
+}
+static const char d_fuxi_wan[] BDE_DC = "Mobile data rings: stage, error, packets and the data engine's interrupts";
+SYSCTL_PROC(_hw, OID_AUTO, fuxi_wan,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_fuxi_wan, "A", d_fuxi_wan);
 // Battery, charger DSP and adapter session as ShengBattery.cpp last read them; the read itself touches no hardware.
 extern volatile int32_t native_battery_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_charger_stats[16] __attribute__((weak_import));
