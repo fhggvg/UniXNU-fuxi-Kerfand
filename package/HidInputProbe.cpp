@@ -31,7 +31,10 @@ extern "C" IOService *native_hid_input_allocate(void);
 extern "C" IOService *native_hid_touch_allocate(void);
 extern "C" IOService *qcom_qsh_sensor_device_allocate(int kind);
 extern "C" IOService *qcom_qsh_als_hid_allocate(void);
-extern "C" IOService *qcom_qsh_compass_hid_allocate(uint32_t usage);
+extern "C" __attribute__((weak)) IOService *qcom_qsh_compass_hid_allocate(uint32_t usage) {
+    (void)usage;
+    return nullptr;
+}
 extern "C" void qcom_qsh_stamp_proximity_driver(IOService *proxDevice);
 extern "C" IOService *fuxi_hid_buttons_allocate(void);
 extern "C" IOService *fuxi_hid_thermal_allocate(unsigned index);
