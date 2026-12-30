@@ -435,20 +435,37 @@ SYSCTL_PROC(_kern, OID_AUTO, unixnu_sleep_stat, CTLTYPE_STRING | CTLFLAG_RD | CT
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_soc_sleep, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_soc_sleep, "A", d_soc_sleep);
 
 extern volatile uint64_t sheng_frame_gaps[12] __attribute__((weak_import));
+extern volatile uint32_t native_legacy_frame_lag[8] __attribute__((weak_import));      // refreshes shown after the requested time: -2 to 4, unknown
+extern volatile uint32_t native_legacy_timed_present __attribute__((weak_import));
 static int unixnu_frames SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
     if (!&sheng_frame_gaps) return ENOTSUP;
     uint64_t v[12];
-    char out[256];
+    char out[384];
     int at = 0;
     for (unsigned i = 0; i < 12; i++) v[i] = req->oldptr ? __atomic_exchange_n(&sheng_frame_gaps[i], 0, __ATOMIC_RELAXED) : sheng_frame_gaps[i];
     at = snprintf(out, sizeof out, "frames=%llu gaps=", v[0]);
     for (unsigned i = 1; i < 10; i++) at += snprintf(out + at, sizeof out - (size_t)at, "%s%llu", i > 1 ? "," : "", v[i]);
-    snprintf(out + at, sizeof out - (size_t)at, " longest_us=%llu total_us=%llu", v[10], v[11]);
+    at += snprintf(out + at, sizeof out - (size_t)at, " longest_us=%llu total_us=%llu", v[10], v[11]);
+    if (&native_legacy_frame_lag) for (unsigned i = 0; i < 8; i++)
+        at += snprintf(out + at, sizeof out - (size_t)at, "%s%u", i ? "," : " lag=",
+                       req->oldptr ? __atomic_exchange_n(&native_legacy_frame_lag[i], 0, __ATOMIC_RELAXED) : native_legacy_frame_lag[i]);
     return SYSCTL_OUT(req, out, strlen(out) + 1);
 }
 static const char d_frames[] BDE_DC = "Refreshes between shown frames since the last read: 1 to 7, 8 to 30, longer";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_frames, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_frames, "A", d_frames);
+static int unixnu_timed_present_control(int set, int value) {
+    if (!set) return (int)native_legacy_timed_present;
+    if (value < 0 || value > 1) return -2;
+    native_legacy_timed_present = (uint32_t)value;
+    return 0;
+}
+static int unixnu_timed_present SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &native_legacy_timed_present ? unixnu_sleep_int(oidp, req, unixnu_timed_present_control) : ENOTSUP;
+}
+static const char d_timed_present[] BDE_DC = "Swaps wait for the display time the compositor asked for (boot argument gop-timed-present)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_timed_present, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_timed_present, "I", d_timed_present);
 extern uint32_t sheng_gpu_held_level __attribute__((weak_import));
 static int unixnu_gpu_level_control(int set, int value) {
     if (!set) return (int)__atomic_load_n(&sheng_gpu_held_level, __ATOMIC_ACQUIRE);
