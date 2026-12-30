@@ -2785,14 +2785,12 @@ extern volatile uint32_t sheng_thermal_pressure_level __attribute__((weak_import
 bool sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out) __attribute__((weak_import));
 void sheng_gpu_note_display_wait(void);
 }
-uint64_t gDcvsLastDisplayWait = 0, gDcvsPendingDisplayWait = 0;
+uint64_t gDcvsPendingDisplayWait = 0;
 uint32_t gDcvsArmed = 0;
-bool gDcvsDisplayWake = true;
 IOLock *gGpuHfiLock = nullptr;
 volatile uint32_t gGpuHfiReady = 0;
 extern "C" void sheng_gpu_note_display_wait(void) {
     const uint64_t now = mach_absolute_time();
-    __atomic_store_n(&gDcvsLastDisplayWait, now, __ATOMIC_RELAXED);
     uint64_t empty = 0;
     if (__atomic_compare_exchange_n(&gDcvsPendingDisplayWait, &empty, now, false,
             __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)) {
@@ -2802,7 +2800,7 @@ extern "C" void sheng_gpu_note_display_wait(void) {
     }
 }
 bool waitForGpuDemand(bool eligible, unsigned sleepMs, uint64_t lastT) {
-    if (!eligible || !gDcvsDisplayWake) {
+    if (!eligible) {
         IOSleep(sleepMs);
         return false;
     }
@@ -2939,25 +2937,15 @@ void gpuPerfTick(uint64_t busyTicks) {
 }
 void gpuDcvsThread(void *, wait_result_t) {
     ShengGmuIo &io = gColdDevice.io;
-#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
-    constexpr bool kIsOsx = true;
-#else
-    constexpr bool kIsOsx = false;
-#endif
-    const unsigned displayWakeMode = bootArg(
-        "gpu-dcvs-display-wake", sheng_gpu_dcvs_default_display_wake_mode(kIsOsx));
     ShengGpuDcvsConfig baseCfg = sheng_gpu_dcvs_make_config(
         bootArg("gpu-dcvs-min", 1),
         bootArg("gpu-dcvs-active-min", 1),
         bootArg("gpu-dcvs-idle-ms", 80),
-        displayWakeMode != SHENG_GPU_DISPLAY_WAKE_OFF,
         bootArg("gpu-dcvs-max-c", 95),
         bootArg("gpu-dcvs-hyst-c", 5));
-    sheng_gpu_dcvs_set_display_wake_mode(&baseCfg, displayWakeMode);
     static const char kArgCpussCap[] GP_RO_CONST = "gpu-dcvs-cpuss-cap";
     sheng_gpu_dcvs_set_cpuss_thermal_cap(&baseCfg, bootArg(kArgCpussCap, 0) != 0);
     ShengGpuDcvsConfig cfg = baseCfg;
-    gDcvsDisplayWake = cfg.display_wake;
     io.write32(io.cookie, ShengGmuCore, kGmuReg(0x23b0e), 0xff000000u);
     uint32_t sel = 0;
     io.read32(io.cookie, ShengGmuCore, kGmuReg(0x1f841), &sel);
@@ -3101,18 +3089,17 @@ void gpuDcvsThread(void *, wait_result_t) {
             ? __atomic_load_n(&sheng_thermal_pressure_level, __ATOMIC_ACQUIRE) : 0u;
         const bool activeGpuRender = (&sheng_sched_has_active_gpu_render != nullptr) &&
             sheng_sched_has_active_gpu_render();
-        cfg = sheng_gpu_dcvs_effective_config_ex(&baseCfg, powerMode, panelOff, thermLevel, activeGpuRender);
+        cfg = sheng_gpu_dcvs_effective_config(&baseCfg, powerMode, panelOff, thermLevel);
         const bool brightSaveOn = (&sheng_bright_save != nullptr &&
             __atomic_load_n(&sheng_bright_save, __ATOMIC_ACQUIRE) != 0u);
         sheng_gpu_dcvs_apply_bright_save(&cfg, powerMode, panelOff, activeGpuRender, brightSaveOn);
-        gDcvsDisplayWake = cfg.display_wake;
         if (active) {
             idleSince = t;
             if (idle) {
                 idle = false;
                 if (cfg.allow_boost &&
-                    (busyNs >= SHENG_GPU_DISPLAY_WAKE_JOB_NS ||
-                     busyNs * 1000ull >= ns * SHENG_GPU_DISPLAY_WAKE_BUSY_PM ||
+                    (busyNs >= SHENG_GPU_WAKE_JOB_NS ||
+                     busyNs * 1000ull >= ns * SHENG_GPU_WAKE_BUSY_PM ||
                      t < touchEnd)) {
                     wakeEnd = t + wakeAbs;
                     native_gpu_dcvs[14] = native_gpu_dcvs[14] + 1;
@@ -3129,9 +3116,6 @@ void gpuDcvsThread(void *, wait_result_t) {
         }
         uint64_t quietNs = 0;
         if (!spanActive && t >= idleSince) absolutetime_to_nanoseconds(t - idleSince, &quietNs);
-        const uint64_t dispWait = __atomic_load_n(&gDcvsLastDisplayWait, __ATOMIC_RELAXED);
-        uint64_t dispAgeNs = UINT64_MAX;
-        if (dispWait && t >= dispWait) absolutetime_to_nanoseconds(t - dispWait, &dispAgeNs);
         int32_t gpuMc = SHENG_GPU_THERMAL_NONE;
         if (&sheng_thermal_boost_snapshot) {
             ShengThermalBoostSnapshot tsnap = {};
@@ -3149,11 +3133,10 @@ void gpuDcvsThread(void *, wait_result_t) {
         }
         const ShengGpuDcvsInput dcvsIn = {
             cur, hold, spanActive, active, busyActive,
-            sumBusy, sumNs, need, peak, runNs, quietNs, dispAgeNs,
+            sumBusy, sumNs, need, peak, runNs, quietNs,
             t < touchEnd, t < wakeEnd, gpuMc
         };
         const ShengGpuDcvsDecision dec = sheng_gpu_dcvs_decide(&cfg, &dcvsIn, &dcvsState);
-        if (dec.display_boosted) __atomic_fetch_add(&native_gpu_dcvs_extra[2], 1u, __ATOMIC_RELAXED);
         if (dec.warm_capped) __atomic_fetch_add(&native_gpu_dcvs_extra[3], 1u, __ATOMIC_RELAXED);
         if (dec.cooling_sample) __atomic_fetch_add(&native_gpu_dcvs_extra[4], 1u, __ATOMIC_RELAXED);
         // Idle only after `idleNs` (400 ms default): prevents CPU stutters or inter-frame gaps from sawtoothing GPU/DDR down to L3.

@@ -3,7 +3,6 @@
 //   - msm_gpu_devfreq (.polling_ms = 50) rolling-span anti-dilution on >= 50 ms idle-floor polls
 //   - slow-poll (100 ms) -> fast-poll (16 ms / early wake) stale-slot eviction
 //   - normal 3 x 16 ms (~48 ms) rolling span accumulation
-//   - iOS vs macOS default gpu-dcvs-display-wake policy & active_gpu_render interaction
 //   - thermal envelope, LowPower/PanelOff safety invariants, and poll-interval selection
 // clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror -Ipackage \
 //   package/tests/gpu_dcvs_policy_host.cpp -o gpu_dcvs_policy_host && ./gpu_dcvs_policy_host
@@ -17,10 +16,9 @@ namespace {
 
 constexpr uint64_t kMs = 1000000ull;
 
-ShengGpuDcvsConfig makeFuxiIosBase(unsigned displayWakeMode) {
+ShengGpuDcvsConfig makeFuxiIosBase() {
     ShengGpuDcvsConfig cfg = sheng_gpu_dcvs_make_config(
-        1u, 1u, 80u, displayWakeMode != SHENG_GPU_DISPLAY_WAKE_OFF, 95u, 5u);
-    sheng_gpu_dcvs_set_display_wake_mode(&cfg, displayWakeMode);
+        1u, 1u, 80u, 95u, 5u);
     sheng_gpu_dcvs_set_cpuss_thermal_cap(&cfg, false);
     return cfg;
 }
@@ -51,12 +49,12 @@ void test_fx_t13_floor_span_anti_dilution() {
     assert(s2.span_active == 1u);
 
     // Decision engine must immediately ramp from L1 (220 MHz) to L4 (401 MHz: 357 * 1.1 = 392 MHz).
-    const ShengGpuDcvsConfig base = makeFuxiIosBase(SHENG_GPU_DISPLAY_WAKE_OFF);
-    const ShengGpuDcvsConfig cfg = sheng_gpu_dcvs_effective_config_ex(&base, SHENG_GPU_PM_AUTO, false, 0u, true);
+    const ShengGpuDcvsConfig base = makeFuxiIosBase();
+    const ShengGpuDcvsConfig cfg = sheng_gpu_dcvs_effective_config(&base, SHENG_GPU_PM_AUTO, false, 0u);
     ShengGpuDcvsState st = {};
     const ShengGpuDcvsInput in = {
         1u, 0u, s2.span_active, true, true,
-        s2.sum_busy, s2.sum_ns, s2.need_mhz, s2.need_mhz, 0ull, 0ull, UINT64_MAX,
+        s2.sum_busy, s2.sum_ns, s2.need_mhz, s2.need_mhz, 0ull, 0ull,
         false, false, 45000
     };
     const ShengGpuDcvsDecision dec = sheng_gpu_dcvs_decide(&cfg, &in, &st);
@@ -74,7 +72,7 @@ void test_fx_t13_floor_span_anti_dilution() {
 
     const ShengGpuDcvsInput in2 = {
         4u, 1u, s3.span_active, true, true,
-        s3.sum_busy, s3.sum_ns, s3.need_mhz, s3.need_mhz, 0ull, 0ull, UINT64_MAX,
+        s3.sum_busy, s3.sum_ns, s3.need_mhz, s3.need_mhz, 0ull, 0ull,
         false, false, 46000
     };
     const ShengGpuDcvsDecision dec2 = sheng_gpu_dcvs_decide(&cfg, &in2, &st);
@@ -139,51 +137,6 @@ void test_fast_poll_three_window_span_preserved() {
     assert(clampSpan.at == 0u && clampSpan.active_mask == 0u && clampSpan.ns[0] == 0ull);
 }
 
-void test_ios_vs_macos_display_wake_defaults() {
-    // iOS (!XNU_TARGET_OS_OSX) defaults to SHENG_GPU_DISPLAY_WAKE_ALWAYS (2);
-    // macOS (XNU_TARGET_OS_OSX) keeps SHENG_GPU_DISPLAY_WAKE_DESKTOP (1).
-    assert(sheng_gpu_dcvs_default_display_wake_mode(false) == SHENG_GPU_DISPLAY_WAKE_ALWAYS);
-    assert(sheng_gpu_dcvs_default_display_wake_mode(true) == SHENG_GPU_DISPLAY_WAKE_DESKTOP);
-
-    // iOS default: SpringBoard / MobileSafari / WebKit.GPU set active_gpu_render = true;
-    // display_wake MUST stay enabled under normal AUTO / panel-on / nominal-thermal conditions.
-    const ShengGpuDcvsConfig iosBase = makeFuxiIosBase(sheng_gpu_dcvs_default_display_wake_mode(false));
-    assert(iosBase.display_wake_mode == SHENG_GPU_DISPLAY_WAKE_ALWAYS);
-    assert(iosBase.display_wake == true);
-
-    const ShengGpuDcvsConfig iosRender = sheng_gpu_dcvs_effective_config_ex(
-        &iosBase, SHENG_GPU_PM_AUTO, false, 0u, true);
-    assert(iosRender.display_wake == true);
-    assert(sheng_gpu_dcvs_eligible(&iosRender, false, 50000, 1u) == true);
-
-    // Display-wait hint triggers immediate display-bound boost on iOS even while active_gpu_render = true.
-    ShengGpuDcvsState st = {};
-    const ShengGpuDcvsInput dispIn = {
-        1u, 0u, 1u, true, true,
-        5ull * kMs, 16ull * kMs, 137ull, 137ull, 0ull, 0ull, 4ull * kMs,
-        false, false, 50000
-    };
-    const ShengGpuDcvsDecision dispDec = sheng_gpu_dcvs_decide(&iosRender, &dispIn, &st);
-    assert(dispDec.want == SHENG_GPU_TOP);
-    assert(dispDec.reason == 1u);
-    assert(dispDec.display_boosted == true);
-
-    // Safety overrides still disable display_wake on iOS (LowPower, PanelOff, Thermal >= 1).
-    assert(sheng_gpu_dcvs_effective_config_ex(&iosBase, SHENG_GPU_PM_LOW_POWER, false, 0u, true).display_wake == false);
-    assert(sheng_gpu_dcvs_effective_config_ex(&iosBase, SHENG_GPU_PM_AUTO, true, 0u, true).display_wake == false);
-    assert(sheng_gpu_dcvs_effective_config_ex(&iosBase, SHENG_GPU_PM_AUTO, false, 1u, true).display_wake == false);
-    assert(sheng_gpu_dcvs_effective_config_ex(&iosBase, SHENG_GPU_PM_AUTO, false, 3u, true).display_wake == false);
-
-    // macOS default (DESKTOP): active_gpu_render = true suppresses display_wake; desktop idle keeps it on.
-    const ShengGpuDcvsConfig macBase = makeFuxiIosBase(sheng_gpu_dcvs_default_display_wake_mode(true));
-    assert(sheng_gpu_dcvs_effective_config_ex(&macBase, SHENG_GPU_PM_AUTO, false, 0u, true).display_wake == false);
-    assert(sheng_gpu_dcvs_effective_config_ex(&macBase, SHENG_GPU_PM_AUTO, false, 0u, false).display_wake == true);
-
-    // Explicit boot-arg opt-out (SHENG_GPU_DISPLAY_WAKE_OFF) always disables display_wake.
-    const ShengGpuDcvsConfig offBase = makeFuxiIosBase(SHENG_GPU_DISPLAY_WAKE_OFF);
-    assert(sheng_gpu_dcvs_effective_config_ex(&offBase, SHENG_GPU_PM_AUTO, false, 0u, false).display_wake == false);
-}
-
 void test_poll_intervals_and_thermal_envelope() {
     assert(sheng_gpu_dcvs_poll_ms(false, false, false) == 16u);
     assert(sheng_gpu_dcvs_poll_ms(false, true, false) == 100u);
@@ -192,12 +145,12 @@ void test_poll_intervals_and_thermal_envelope() {
     assert(sheng_gpu_dcvs_poll_ms(true, true, false) == 250u);
 
     // Verify 95 C cooldown -> L1 and 90 C resume hysteresis remain intact.
-    const ShengGpuDcvsConfig base = makeFuxiIosBase(SHENG_GPU_DISPLAY_WAKE_ALWAYS);
-    const ShengGpuDcvsConfig cfg = sheng_gpu_dcvs_effective_config_ex(&base, SHENG_GPU_PM_AUTO, false, 0u, true);
+    const ShengGpuDcvsConfig base = makeFuxiIosBase();
+    const ShengGpuDcvsConfig cfg = sheng_gpu_dcvs_effective_config(&base, SHENG_GPU_PM_AUTO, false, 0u);
     ShengGpuDcvsState st = {};
     ShengGpuDcvsInput hotIn = {
         8u, 0u, 7u, true, true,
-        15ull * kMs, 16ull * kMs, 1200ull, 1200ull, 0ull, 0ull, UINT64_MAX,
+        15ull * kMs, 16ull * kMs, 1200ull, 1200ull, 0ull, 0ull,
         false, false, 95000
     };
     ShengGpuDcvsDecision dec = sheng_gpu_dcvs_decide(&cfg, &hotIn, &st);
@@ -214,58 +167,36 @@ void test_poll_intervals_and_thermal_envelope() {
 }
 
 void test_fx_t16_idle_compositor_no_wake_boost() {
-    // Reproduce fx_t16 t=875s: dcvs L7 @ 0% busy max=1514us@220M under SHENG_GPU_DISPLAY_WAKE_ALWAYS.
+    // fx_t16 t=875s: dcvs L7 @ 0% busy max=1514us@220M.
     // Light 0-3% busy background compositor flips (sum_busy <= 1.5 ms across 48 ms, no touch)
-    // must NOT trigger display_bound (L8) or wake_active (L7) boost; genuine GPU demand
+    // must NOT trigger the wake_active (L7) boost; genuine GPU demand
     // (busy_pm >= 80 || sum_busy >= 4 ms || touch_active) must still boost immediately.
-    const ShengGpuDcvsConfig iosBase = makeFuxiIosBase(SHENG_GPU_DISPLAY_WAKE_ALWAYS);
-    const ShengGpuDcvsConfig cfg = sheng_gpu_dcvs_effective_config_ex(&iosBase, SHENG_GPU_PM_AUTO, false, 0u, false);
+    const ShengGpuDcvsConfig iosBase = makeFuxiIosBase();
+    const ShengGpuDcvsConfig cfg = sheng_gpu_dcvs_effective_config(&iosBase, SHENG_GPU_PM_AUTO, false, 0u);
     ShengGpuDcvsState st = {};
 
-    // Case 1: 1514 us busy across 48 ms (3.1% busy) with fresh display wait + wake_active=false -> stays L1.
+    // Case 1: 1514 us busy across 48 ms (3.1% busy) with wake_active=false -> stays L1.
     const ShengGpuDcvsInput lightFlip = {
         1u, 0u, 7u, true, true,
-        1514000ull, 48ull * kMs, 14ull, 14ull, 0ull, 0ull, 4ull * kMs,
+        1514000ull, 48ull * kMs, 14ull, 14ull, 0ull, 0ull,
         false, false, 45000
     };
     ShengGpuDcvsDecision dec = sheng_gpu_dcvs_decide(&cfg, &lightFlip, &st);
     assert(dec.want == 1u);
-    assert(!dec.display_boosted);
 
-    // Case 2: 0% busy wake from 80 ms idle (wake_active=true, disp_age=4 ms) -> stays L1 (never L7!).
+    // Case 2: 0% busy wake from 80 ms idle (wake_active=true) -> stays L1 (never L7!).
     const ShengGpuDcvsInput zeroWake = {
         1u, 0u, 1u, true, true,
-        0ull, 16ull * kMs, 0ull, 0ull, 0ull, 0ull, 4ull * kMs,
+        0ull, 16ull * kMs, 0ull, 0ull, 0ull, 0ull,
         false, true, 45000
     };
     dec = sheng_gpu_dcvs_decide(&cfg, &zeroWake, &st);
     assert(dec.want == 1u);
-    assert(!dec.display_boosted);
 
-    // Case 3: Genuine demand via busy_pm >= 80 (1.4 ms / 16 ms = 87.5 pm) -> display_bound boosts to L8.
-    const ShengGpuDcvsInput realBusy = {
-        1u, 0u, 1u, true, true,
-        1400000ull, 16ull * kMs, 38ull, 38ull, 0ull, 0ull, 4ull * kMs,
-        false, false, 45000
-    };
-    dec = sheng_gpu_dcvs_decide(&cfg, &realBusy, &st);
-    assert(dec.want == SHENG_GPU_TOP);
-    assert(dec.display_boosted);
-
-    // Case 4: Genuine demand via single heavy job >= 4 ms in a slow 100 ms window (42 pm) -> boosts to L8.
-    const ShengGpuDcvsInput heavyJob = {
-        1u, 0u, 1u, true, true,
-        4200000ull, 100ull * kMs, 18ull, 18ull, 0ull, 0ull, 4ull * kMs,
-        false, false, 45000
-    };
-    dec = sheng_gpu_dcvs_decide(&cfg, &heavyJob, &st);
-    assert(dec.want == SHENG_GPU_TOP);
-    assert(dec.display_boosted);
-
-    // Case 5: Real wake_active with >= 80 pm demand (no display wait) -> boosts to L7 (615 MHz).
+    // Case 3: Real wake_active with >= 80 pm demand -> boosts to L7 (615 MHz).
     const ShengGpuDcvsInput realWake = {
         1u, 0u, 1u, true, true,
-        1500000ull, 16ull * kMs, 41ull, 41ull, 0ull, 0ull, UINT64_MAX,
+        1500000ull, 16ull * kMs, 41ull, 41ull, 0ull, 0ull,
         false, true, 45000
     };
     dec = sheng_gpu_dcvs_decide(&cfg, &realWake, &st);
@@ -278,7 +209,6 @@ int main() {
     test_fx_t13_floor_span_anti_dilution();
     test_slow_to_early_wake_transition();
     test_fast_poll_three_window_span_preserved();
-    test_ios_vs_macos_display_wake_defaults();
     test_poll_intervals_and_thermal_envelope();
     test_fx_t16_idle_compositor_no_wake_boost();
     std::printf("gpu_dcvs_policy_host: ok\n");

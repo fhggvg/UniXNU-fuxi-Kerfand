@@ -96,7 +96,8 @@ def os_mount(image, work):
         except subprocess.CalledProcessError as exc:
             last_exc = exc
             out_txt = exc.output.decode('utf-8', 'replace') if isinstance(exc.output, bytes) else str(exc.output)
-            if attempt == 5 or ('busy' not in out_txt.lower() and 'temporarily unavailable' not in out_txt.lower()):
+            # hdiutil answers in the language of the machine
+            if attempt == 5 or not any(w in out_txt.lower() for w in ('busy', 'temporarily unavailable', '资源忙', '资源暂时不可用')):
                 raise SystemExit(f'hdiutil attach failed (attempt {attempt}): {out_txt}') from exc
             time.sleep(attempt)
     if attached is None:
