@@ -41,6 +41,8 @@ if staged.exists():
     shutil.rmtree(staged)
 shutil.copytree(driver, staged, ignore=shutil.ignore_patterns('.git'))
 for name in ('cpu-table-replay.patch',):
+    if name == 'cpu-table-replay.patch' and 'All replay runs on ring 0.' in (staged / 'NativeAdrenoSubmit.cpp').read_text():
+        continue
     subprocess.run(['patch', '-f', '-F', '0', '-p1', '-i', DEVICE / 'patches/adreno740' / name],
                    cwd=staged, check=True)
 trace_hash = hashlib.sha256()
