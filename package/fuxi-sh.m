@@ -1812,15 +1812,19 @@ static int cmdSwipe(int argc, char **argv) {
         normalizeTouchCoord(x1, y1, w, h, &nx1, &ny1);
         normalizeTouchCoord(x2, y2, w, h, &nx2, &ny2);
 
-        int steps = durMs / 16;
-        if (steps < 2) steps = 2;
-        if (steps > 120) steps = 120;
-        int stepMs = durMs / steps;
-        if (stepMs < 5) stepMs = 5;
+        // One report every 4 ms (240 Hz, the panel's rate) at absolute times, so late wakeups do not stretch the gesture.
+        int steps = durMs / 4;
+        const uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 
         dispatchTouchEvent(&hid, client, nx1, ny1, 0x07u /* Range|Touch|Position */, true);
         for (int i = 1; i <= steps; ++i) {
-            sleepMs(stepMs);
+            const uint64_t due = start + (uint64_t)i * 4000000ull, now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            if (now < due) {
+                struct timespec ts = {0, (long)(due - now)};
+                nanosleep(&ts, NULL);
+            } else if (i < steps && now >= due + 4000000ull) {
+                continue;   // the next position is due already
+            }
             double t = (double)i / (double)steps;
             dispatchTouchEvent(&hid, client, nx1 + (nx2 - nx1) * t, ny1 + (ny2 - ny1) * t,
                                0x04u /* Position */, true);
@@ -2024,7 +2028,7 @@ extern kern_return_t mach_vm_read_overwrite(vm_map_t, uint64_t, uint64_t, uint64
 
 #define CS_PTR(p) ((p) & 0x7fffffffffULL)
 enum { kCsDepth = 24, kCsMaxStacks = 60000, kCsMaxThreads = 512 };
-typedef struct { uint64_t pc[kCsDepth]; uint64_t tid; int n; } cs_stack;
+typedef struct { uint64_t pc[kCsDepth]; uint64_t tid, us; int n; } cs_stack;
 typedef struct { uint64_t tid, us0, us1; char name[64]; } cs_thread;
 
 static uint64_t csThreadMicros(thread_act_t t, integer_t *state, integer_t *flags) {
@@ -2037,23 +2041,34 @@ static uint64_t csThreadMicros(thread_act_t t, integer_t *state, integer_t *flag
            (uint64_t)(b.user_time.microseconds + b.system_time.microseconds);
 }
 
-// Prints per-thread CPU use and one "S <tid> <pc> <lr> <caller>..." line per running thread and sample.
+// Prints per-thread CPU use and one "S <tid> <pc> <lr> <caller>..." line per running thread and sample. With "frames", several processes
+// can be given (pid,pid), a line "@ <us>" gives the time of the samples below it, and "F <us> <gap us>" a gap of three refreshes or more
+// that ended at that time (kern.unixnu_frames).
 static int cmdCpusample(int argc, char **argv) {
     if (argc < 2) {
-        fputs("usage: cpusample <pid> [seconds] [hz] [all]\n", stderr);
+        fputs("usage: cpusample <pid> [seconds] [hz] [all|frames]\n", stderr);
         return 2;
     }
-    const int pid = parseIntArg(argv[1], 0);
+    const int pid = atoi(argv[1]);
     const int sec = argc > 2 ? parseIntArg(argv[2], 2) : 2;
     const int hz  = argc > 3 ? parseIntArg(argv[3], 100) : 100;
     const bool all = argc > 4 && strcmp(argv[4], "all") == 0; // waiting threads as well
+    const bool frames = argc > 4 && strcmp(argv[4], "frames") == 0;
     if (pid <= 0 || sec <= 0 || sec > 30 || hz <= 0 || hz > 1000) return 2;
-    task_t task = MACH_PORT_NULL;
-    kern_return_t kr = task_for_pid(mach_task_self(), pid, &task);
-    if (kr != KERN_SUCCESS) {
-        fprintf(stderr, "cpusample: task_for_pid(%d): %s\n", pid, mach_error_string(kr));
-        return 1;
+    enum { kTasks = 4 };
+    task_t tasks[kTasks];
+    int ntask = 0;
+    for (const char *at = argv[1]; at && ntask < (frames ? kTasks : 1); at = strchr(at, ',') ? strchr(at, ',') + 1 : NULL) {
+        kern_return_t kr = task_for_pid(mach_task_self(), atoi(at), &tasks[ntask]);
+        if (kr != KERN_SUCCESS) {
+            fprintf(stderr, "cpusample: task_for_pid(%d): %s\n", atoi(at), mach_error_string(kr));
+            return 1;
+        }
+        ntask++;
     }
+    task_t task = tasks[0];
+    struct { uint64_t us, gap; } gaps[256];
+    int ngap = 0;
     struct task_dyld_info di;
     memset(&di, 0, sizeof(di));
     mach_msg_type_number_t dc = TASK_DYLD_INFO_COUNT;
@@ -2070,9 +2085,22 @@ static int cmdCpusample(int argc, char **argv) {
     const int samples = sec * hz;
     struct timeval a, b;
     gettimeofday(&a, NULL);
-    for (int k = 0; k < samples; k++) {
+    for (int k = 0; k < samples; k++) for (int which = 0; which < ntask; which++) {
         thread_act_array_t list = NULL;
         mach_msg_type_number_t count = 0;
+        task = tasks[which];
+        const uint64_t nowUs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000;
+        if (frames && which == 0) {
+            char line[256];
+            size_t len = sizeof(line);
+            unsigned long long g[9] = {0}, longest = 0;
+            if (sysctlbyname("kern.unixnu_frames", line, &len, NULL, 0) == 0 &&
+                sscanf(line, "frames=%*u gaps=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu longest_us=%llu", &g[0], &g[1], &g[2], &g[3], &g[4],
+                       &g[5], &g[6], &g[7], &g[8], &longest) == 10 && longest > 20000 && ngap < 256) {
+                gaps[ngap].us = nowUs;
+                gaps[ngap++].gap = longest;
+            }
+        }
         if (task_threads(task, &list, &count) != KERN_SUCCESS) break;
         for (mach_msg_type_number_t i = 0; i < count; i++) {
             integer_t state = 0, flags = 0;
@@ -2103,6 +2131,7 @@ static int cmdCpusample(int argc, char **argv) {
                     thread_get_state(list[i], ARM_THREAD_STATE64, (thread_state_t)st, &sc) == KERN_SUCCESS) {
                     cs_stack *z = &stacks[ns++];
                     z->tid = id.thread_id;
+                    z->us = nowUs;
                     z->pc[z->n++] = CS_PTR(st[32]);
                     z->pc[z->n++] = CS_PTR(st[30]);
                     uint64_t fp = CS_PTR(st[29]);
@@ -2118,7 +2147,7 @@ static int cmdCpusample(int argc, char **argv) {
             (void)mach_port_deallocate(mach_task_self(), list[i]);
         }
         (void)vm_deallocate(mach_task_self(), (vm_address_t)list, count * sizeof(*list));
-        usleep((useconds_t)(1000000 / hz));
+        if (which == ntask - 1) usleep((useconds_t)(1000000 / hz));
     }
     gettimeofday(&b, NULL);
     const double dt = (double)(b.tv_sec - a.tv_sec) + (double)(b.tv_usec - a.tv_usec) / 1e6;
@@ -2127,14 +2156,16 @@ static int cmdCpusample(int argc, char **argv) {
         const double pct = (double)(threads[j].us1 - threads[j].us0) / dt / 1e4;
         if (pct >= 1.0) printf("T %llu %.1f%% %s\n", (unsigned long long)threads[j].tid, pct, threads[j].name);
     }
+    for (int i = 0; i < ngap; i++) printf("F %llu %llu\n", (unsigned long long)gaps[i].us, (unsigned long long)gaps[i].gap);
     for (int i = 0; i < ns; i++) {
+        if (frames && (i == 0 || stacks[i].us != stacks[i - 1].us)) printf("@ %llu\n", (unsigned long long)stacks[i].us);
         printf("S %llu", (unsigned long long)stacks[i].tid);
         for (int k = 0; k < stacks[i].n; k++) printf(" %llx", (unsigned long long)stacks[i].pc[k]);
         putchar('\n');
     }
     free(threads);
     free(stacks);
-    (void)mach_port_deallocate(mach_task_self(), task);
+    for (int i = 0; i < ntask; i++) (void)mach_port_deallocate(mach_task_self(), tasks[i]);
     return 0;
 }
 
