@@ -247,6 +247,29 @@ static int unixnu_mm_idle SYSCTL_HANDLER_ARGS {
 }
 static const char d_mm_idle[] BDE_DC = "Multimedia rails follow the display clock while no camera or video client holds them";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_mm_idle, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_mm_idle, "I", d_mm_idle);
+extern void qcom_dpu9_fuxi_set_autorefresh(bool on) __attribute__((weak_import));
+extern volatile uint32_t native_dpu9_tx[5] __attribute__((weak_import));
+static int unixnu_dpu_autorefresh_control(int set, int value) {
+    if (set && (value < 0 || value > 1)) return -2;
+    if (set) qcom_dpu9_fuxi_set_autorefresh(value != 0);
+    return set ? 0 : !native_dpu9_tx[4];
+}
+static int unixnu_dpu_autorefresh SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &qcom_dpu9_fuxi_set_autorefresh && &native_dpu9_tx ? unixnu_sleep_int(oidp, req, unixnu_dpu_autorefresh_control) : ENOTSUP;
+}
+static int unixnu_dpu_tx SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    char text[128];
+    if (!&native_dpu9_tx) return ENOTSUP;
+    const int n = snprintf(text, sizeof(text), "started=%u sent=%u queued=%u timeouts=%u", native_dpu9_tx[0], native_dpu9_tx[1],
+                           native_dpu9_tx[2], native_dpu9_tx[3]);
+    return SYSCTL_OUT(req, text, (size_t)n + 1);
+}
+static const char d_dpu_autorefresh[] BDE_DC = "1 sends the last frame to the panel at every tearing-effect pulse, 0 sends each frame once";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_dpu_autorefresh, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_dpu_autorefresh, "I", d_dpu_autorefresh);
+static const char d_dpu_tx[] BDE_DC = "Frames sent to the panel";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_dpu_tx, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_dpu_tx, "A", d_dpu_tx);
 static const char d_mm[] BDE_DC = "Multimedia rails, display core clock and display auto refresh";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_mm, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_mm, "A", d_mm);
 
