@@ -2796,6 +2796,9 @@ thread_call_t gDeadlineCall = nullptr;
 uint64_t gRefreshAbs = 0, gDeadlineLeadAbs = 0;
 extern "C" {
 uint32_t sheng_gpu_held_level;               // kern.unixnu_gpu_level: 0 the governor decides
+uint32_t sheng_gpu_governor = 1;             // kern.unixnu_gpu_governor: 1 the stock governor, 0 the load rules of GpuDcvsPolicy.h
+uint64_t sheng_gpu_clock_sum[4];             // since the last read: us, us x MHz, busy us, busy us x MHz
+int32_t sheng_gpu_tz[6];                     // init a0 and version, updates, failed updates, last status and answer
 uint32_t sheng_gpu_deadline_boosts;          // boosts because a frame was late, since boot
 uint64_t sheng_dpu_vblank_last_abs(void) __attribute__((weak_import));
 }
@@ -2969,6 +2972,60 @@ void gpuPerfTick(uint64_t busyTicks) {
  boot_latency_record(19,id,values.mismatch,values.unstable,values.reset,(uint64_t)before[0]<<32|before[1],(uint64_t)after[0]<<32|after[1]);
  lastBusy=busyTicks;
 }
+// The stock GPU governor, msm-adreno-tz (kgsl governor_msm_adreno_tz.c, kgsl_pwrscale.c): the secure world's DCVS service gets the level
+// and the total and busy time since its last call, and answers with a change of level. Its levels count from the highest frequency.
+struct GpuTz {
+    static constexpr uint64_t kService = 0x42000000u | 0x0du << 8;                     // QCOM_SCM_SVC_DCVS, yielding SiP call
+    static constexpr uint64_t kReset = 0x07, kUpdateV2 = 0x0a, kInitV2 = 0x0b;
+    static constexpr uint64_t kFloorUs = 5000, kMinBusyUs = 1000, kCeilingUs = 50000;  // FLOOR, MIN_BUSY, CEILING
+    static constexpr unsigned kCallMs = 10;                                            // KGSL_GOVERNOR_CALL_INTERVAL
+    static constexpr uint64_t kSlumberNs = 80000000;                                   // kgsl_pwrctrl.c interval_timeout
+    static constexpr unsigned kDefaultLevel = 1;                                       // qcom,initial-pwrlevel: 220 MHz
+    bool ready = false, slumber = true;
+    uint64_t totalUs = 0, busyUs = 0;
+    NativeAdrenoMemory table;
+
+    void init() {
+        // tz_init: the number of levels and their frequencies in Hz (MSM_ADRENO_MAX_PWRLEVELS + 1 words).
+        const size_t bytes = PAGE_SIZE;
+        if (table.allocate(bytes, 40, true, bytes) || table.spanCount() != 1) {sheng_gpu_tz[0] = -7; return;}
+        uint32_t *w = static_cast<uint32_t *>(table.mapping());
+        for (unsigned i = 0; i < 17; ++i) w[i] = 0;
+        w[0] = kGpuTop;
+        for (unsigned i = 0; i < kGpuTop; ++i) w[1 + i] = kGpuMHz[kGpuTop - i] * 1000000u;
+        if (table.publishForDevice(0, bytes, true)) {sheng_gpu_tz[0] = -8; return;}
+        const ScmRes r = scmCall(kService | kInitV2, 2 | (2u << 4), table.spans()[0].physical, 17 * sizeof(uint32_t), 0);
+        sheng_gpu_tz[0] = int32_t(r.a0); sheng_gpu_tz[1] = int32_t(r.a1);
+        ready = r.a0 == 0 && r.a1 == 0;                                                // MAX_TZ_VERSION
+    }
+    // kgsl_pwrscale_sleep and tz_suspend: the GPU was idle for its idle timeout; it restarts at the default level.
+    void sleep() {
+        if (slumber) return;
+        slumber = true;
+        (void)scmCall(kService | kReset, 0, 0, 0, 0);
+        totalUs = busyUs = 0;
+    }
+    // tz_get_target_freq. Returns the level to run at.
+    unsigned update(unsigned cur, uint64_t ns, uint64_t busyNs) {
+        totalUs += ns / 1000;
+        busyUs += busyNs / 1000;
+        if (totalUs < kFloorUs || busyUs < kMinBusyUs) return cur;
+        int level = int(kGpuTop - cur);
+        int change = -level;
+        if (busyUs <= kCeilingUs) {
+            const ScmRes r = scmCall(kService | kUpdateV2, 3, uint64_t(level), totalUs, busyUs);
+            sheng_gpu_tz[2] = sheng_gpu_tz[2] + 1; sheng_gpu_tz[4] = int32_t(r.a0); sheng_gpu_tz[5] = int32_t(r.a1);
+            if (r.a0) {sheng_gpu_tz[3] = sheng_gpu_tz[3] + 1; change = 0;}
+            else change = int(int32_t(r.a1));
+        }
+        totalUs = busyUs = 0;
+        level += change;
+        if (level < 0) level = 0;
+        if (level > int(kGpuTop) - 1) level = int(kGpuTop) - 1;
+        return kGpuTop - unsigned(level);
+    }
+};
+GpuTz gTz;
 void gpuDcvsThread(void *, wait_result_t) {
     ShengGmuIo &io = gColdDevice.io;
     ShengGpuDcvsConfig baseCfg = sheng_gpu_dcvs_make_config(
@@ -2986,6 +3043,7 @@ void gpuDcvsThread(void *, wait_result_t) {
     io.barrier(io.cookie);
     unsigned cur = native_gpu_perf_vote[0] ? native_gpu_perf_vote[0] : kGpuTop;
     native_gpu_dcvs[0] = 1; native_gpu_dcvs[1] = cur;
+    gTz.init();
     uint64_t lastBusy = gpuBusyTicks(), lastT = mach_absolute_time(), idleSince = lastT;
     uint64_t runNs = 0, winBusy = 0, winNs = 0, atLevel[kGpuTop + 1] = {};
     ShengGpuDcvsState dcvsState = {};
@@ -3081,6 +3139,10 @@ void gpuDcvsThread(void *, wait_result_t) {
         lastBusy = busy; lastT = t;
         if (!ns) continue;
         winBusy += busyNs; winNs += ns; atLevel[cur] += ns;
+        __atomic_fetch_add(&sheng_gpu_clock_sum[0], ns / 1000, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&sheng_gpu_clock_sum[1], ns / 1000 * kGpuMHz[cur], __ATOMIC_RELAXED);
+        __atomic_fetch_add(&sheng_gpu_clock_sum[2], busyNs / 1000, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&sheng_gpu_clock_sum[3], busyNs / 1000 * kGpuMHz[cur], __ATOMIC_RELAXED);
         const uint32_t nowSubmits = gpuSubmits();
         const bool submitsChanged = nowSubmits != lastSubmits;
         lastSubmits = nowSubmits;
@@ -3160,10 +3222,26 @@ void gpuDcvsThread(void *, wait_result_t) {
             gpuMc = native_thermal_now[SHENG_GPU_THERMAL_GROUP_GPU];
         }
         const uint32_t boostMHz = t < __atomic_load_n(&gBoostEnd, __ATOMIC_ACQUIRE) ? __atomic_load_n(&gBoostMHz, __ATOMIC_ACQUIRE) : 0u;
+        const bool stock = gTz.ready && __atomic_load_n(&sheng_gpu_governor, __ATOMIC_ACQUIRE) == 1u;
+        unsigned stockWant = 0;
+        if (stock) {
+            stockWant = cur;
+            if (active && gTz.slumber) {
+                gTz.slumber = false;                    // kgsl_pwrscale_wake drops the times of the pause
+                gTz.totalUs = gTz.busyUs = 0;
+            } else if (active) {
+                stockWant = gTz.update(cur, ns, busyNs);
+            } else if (!gTz.slumber) {
+                uint64_t idleNs = 0;
+                absolutetime_to_nanoseconds(t - idleSince, &idleNs);
+                gTz.totalUs += ns / 1000;               // the governor runs with the next work
+                if (idleNs >= GpuTz::kSlumberNs) {gTz.sleep(); stockWant = GpuTz::kDefaultLevel;}
+            }
+        }
         const ShengGpuDcvsInput dcvsIn = {
             cur, hold, spanActive, active, busyActive,
             sumBusy, sumNs, need, peak, runNs, quietNs,
-            t < touchEnd, boostMHz, gpuMc
+            t < touchEnd, boostMHz, gpuMc, stockWant
         };
         ShengGpuDcvsDecision dec = sheng_gpu_dcvs_decide(&cfg, &dcvsIn, &dcvsState);
         // kern.unixnu_gpu_level holds one level for a measurement; overheating still lowers it.
@@ -3220,6 +3298,10 @@ void gpuDcvsThread(void *, wait_result_t) {
             uint64_t floorQuietNs = 0;
             absolutetime_to_nanoseconds(t - floorIdleSince, &floorQuietNs);
             sleepMs = sheng_gpu_dcvs_poll_ms(panelOff, floorQuietNs >= 500000000ull, tracePerf);
+        }
+        if (stock) {
+            sleepMs = gTz.slumber ? 100u : GpuTz::kCallMs;
+            eligible = gTz.slumber;
         }
         if (winNs >= 10000000000ull) {
             native_gpu_dcvs[4] = (uint32_t)(winBusy * 100 / winNs);

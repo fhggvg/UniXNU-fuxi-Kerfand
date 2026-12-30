@@ -54,6 +54,7 @@ typedef struct {
     bool touch_active;
     uint32_t boost_mhz;         /* lowest frequency while a boost holds (msm_devfreq_boost), 0 without one */
     int32_t gpu_mc;
+    unsigned stock_want;        /* level of the stock governor (GpuPowerProbe.cpp GpuTz), 0 without it */
 } ShengGpuDcvsInput;
 
 typedef struct {
@@ -274,7 +275,10 @@ static inline ShengGpuDcvsDecision sheng_gpu_dcvs_decide(
     ShengGpuDcvsDecision out = {in->cur, 0u, false, false, false};
     const unsigned top = (cfg->max_level >= 1u && cfg->max_level <= SHENG_GPU_TOP) ? cfg->max_level : SHENG_GPU_TOP;
     const unsigned tfloor = (cfg->thermal_floor >= 1u && cfg->thermal_floor <= cfg->floor) ? cfg->thermal_floor : cfg->floor;
-    if (in->sum_busy * 100ull >= in->sum_ns * 85ull || in->run_ns >= 50000000ull) {
+    if (in->stock_want) {
+        out.want = in->stock_want;
+        out.reason = 2u;
+    } else if (in->sum_busy * 100ull >= in->sum_ns * 85ull || in->run_ns >= 50000000ull) {
         out.want = top;
         out.reason = 1u;
     } else if (sheng_gpu_level_for(in->need_mhz * 11ull / 10ull) > in->cur) {
@@ -302,7 +306,9 @@ static inline ShengGpuDcvsDecision sheng_gpu_dcvs_decide(
         }
     }
 
-    if (cfg->allow_boost && in->touch_active) {
+    if (in->stock_want) {
+        /* no boosts */
+    } else if (cfg->allow_boost && in->touch_active) {
         out.want = top;
         out.reason = 5u;
     } else if (cfg->allow_boost && in->boost_mhz) {

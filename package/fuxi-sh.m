@@ -2059,19 +2059,20 @@ extern kern_return_t mach_vm_read_overwrite(vm_map_t, uint64_t, uint64_t, uint64
 #define CS_PTR(p) ((p) & 0x7fffffffffULL)
 enum { kCsDepth = 24, kCsMaxStacks = 60000, kCsMaxThreads = 512 };
 typedef struct { uint64_t pc[kCsDepth]; uint64_t tid, us; int n; } cs_stack;
-typedef struct { uint64_t tid, us0, us1; char name[64]; } cs_thread;
+typedef struct { uint64_t tid, us0, us1, sys0, sys1; char name[64]; } cs_thread;
 
-static uint64_t csThreadMicros(thread_act_t t, integer_t *state, integer_t *flags) {
+static uint64_t csThreadMicros(thread_act_t t, integer_t *state, integer_t *flags, uint64_t *sys) {
     thread_basic_info_data_t b;
     mach_msg_type_number_t c = THREAD_BASIC_INFO_COUNT;
     if (thread_info(t, THREAD_BASIC_INFO, (thread_info_t)&b, &c) != KERN_SUCCESS) return 0;
     if (state) *state = b.run_state;
     if (flags) *flags = b.flags;
+    *sys = (uint64_t)b.system_time.seconds * 1000000ULL + (uint64_t)b.system_time.microseconds;
     return (uint64_t)(b.user_time.seconds + b.system_time.seconds) * 1000000ULL +
            (uint64_t)(b.user_time.microseconds + b.system_time.microseconds);
 }
 
-// Prints per-thread CPU use and one "S <tid> <pc> <lr> <caller>..." line per running thread and sample. With "frames", several processes
+// Prints per-thread CPU use (T all, K in the kernel) and one "S <tid> <pc> <lr> <caller>..." line per running thread and sample. With "frames", several processes
 // can be given (pid,pid), a line "@ <us>" gives the time of the samples below it, and "F <us> <gap us>" a gap of two refreshes or more
 // that ended at that time (kern.unixnu_frames).
 static int cmdCpusample(int argc, char **argv) {
@@ -2134,7 +2135,8 @@ static int cmdCpusample(int argc, char **argv) {
         if (task_threads(task, &list, &count) != KERN_SUCCESS) break;
         for (mach_msg_type_number_t i = 0; i < count; i++) {
             integer_t state = 0, flags = 0;
-            const uint64_t us = csThreadMicros(list[i], &state, &flags);
+            uint64_t sys = 0;
+            const uint64_t us = csThreadMicros(list[i], &state, &flags, &sys);
             const bool running = all || (state == TH_STATE_RUNNING && !(flags & TH_FLAGS_IDLE));
             if (running || k == 0 || k == samples - 1) {
                 thread_identifier_info_data_t id;
@@ -2147,13 +2149,17 @@ static int cmdCpusample(int argc, char **argv) {
                     nt++;
                     threads[j].tid = id.thread_id;
                     threads[j].us0 = us;
+                    threads[j].sys0 = sys;
                     thread_extended_info_data_t e;
                     mach_msg_type_number_t ec = THREAD_EXTENDED_INFO_COUNT;
                     if (thread_info(list[i], THREAD_EXTENDED_INFO, (thread_info_t)&e, &ec) == KERN_SUCCESS) {
                         strlcpy(threads[j].name, e.pth_name, sizeof(threads[j].name));
                     }
                 }
-                if (j < kCsMaxThreads) threads[j].us1 = us;
+                if (j < kCsMaxThreads) {
+                    threads[j].us1 = us;
+                    threads[j].sys1 = sys;
+                }
                 // arm_thread_state64: x0..x28, fp, lr, sp, pc
                 uint64_t st[ARM_THREAD_STATE64_COUNT / 2 + 1];
                 mach_msg_type_number_t sc = ARM_THREAD_STATE64_COUNT;
@@ -2185,6 +2191,7 @@ static int cmdCpusample(int argc, char **argv) {
     for (int j = 0; j < nt; j++) {
         const double pct = (double)(threads[j].us1 - threads[j].us0) / dt / 1e4;
         if (pct >= 1.0) printf("T %llu %.1f%% %s\n", (unsigned long long)threads[j].tid, pct, threads[j].name);
+        if (pct >= 1.0) printf("K %llu %.1f%%\n", (unsigned long long)threads[j].tid, (double)(threads[j].sys1 - threads[j].sys0) / dt / 1e4);
     }
     for (int i = 0; i < ngap; i++) printf("F %llu %llu\n", (unsigned long long)gaps[i].us, (unsigned long long)gaps[i].gap);
     for (int i = 0; i < ns; i++) {
