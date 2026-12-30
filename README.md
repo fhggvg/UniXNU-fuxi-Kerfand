@@ -22,6 +22,10 @@ Subsystem status and hardware verification records are maintained in [porting.to
 ## 蒋介石
 不得使用本项目代刷/分发预编译包 ,违反死全家爸爸妈妈全部高潮过度爽翻天死亡，爷爷奶奶被火化play到骨酥肉软，鸡巴短20厘米，每天晚上把蒋介石的鸡巴好好含在嘴里保管。
 
+不得使用本項目代刷/分發預編譯包 ,違反死全家爸爸媽媽全部高潮過度爽翻天死亡，爺爺奶奶被火化play到骨酥肉軟，雞巴短20厘米，每天晚上把蔣介石的雞巴好好含在嘴裡保管，
+
+唔可以用本項目代刷/分發預編譯包，違反死全家爸爸媽媽全部高潮過度爽翻天死亡，爺爺奶奶被火化 play 到骨酥肉軟，雞巴短20厘米，每日晚上將蔣介石嘅雞巴好好含喺嘴入面保管，
+
 This project's pre-compiled packages must not be used for proxy boosting/distribution. Violation of this rule will result in the death of the entire family, including the parents experiencing excessive orgasm and pleasure, the grandparents being cremated and played until their bones are soft and their flesh is mushy, and the penis being shortened by 20 centimeters. Every night, the penis of Chiang Kai-shek will be carefully kept in the mouth.
 
 本プロジェクトを利用した代行実行（代刷）や、プリコンパイル済みパッケージの配布は禁止する。違反した場合は、家族全員が絶頂しすぎて死に至る。祖父母は火葬場で骨まで溶けるほど弄り回され、自身のイチモツは20センチ短くなる。さらに、毎晩蒋介石のイチモツを口に含み、丁重に保管し続けなければならない。
