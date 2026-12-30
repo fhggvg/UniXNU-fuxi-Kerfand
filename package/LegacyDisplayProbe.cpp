@@ -421,7 +421,28 @@ struct SwapEvent { uint64_t submitted, offered, done; uint32_t number; };
 static SwapEvent swapEvents[64];
 static uint32_t swapEventCount;
 
+// Time between shown frames in display refreshes, for kern.unixnu_frames: [0] frames, [1..7] 1 to 7 refreshes after the one before, [8] 8 to
+// 30, [9] longer (nothing moved in between), [10] the longest of the first eight kinds in us, [11] their total in us.
+volatile uint64_t sheng_frame_gaps[12];
+static void frameGap() {
+    static uint64_t last;
+    const uint64_t now = mach_absolute_time(), before = last;
+    last = now;
+    sheng_frame_gaps[0] = sheng_frame_gaps[0] + 1;
+    if (!before) return;
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(now - before, &ns);
+    static unsigned hz;
+    if (!hz && (!PE_parse_boot_argn("vsync", &hz, sizeof hz) || !hz)) hz = 120;
+    const uint64_t period = 1000000000ull / hz, n = (ns + period / 2) / period;
+    const unsigned kind = n <= 1 ? 1u : n < 8 ? (unsigned)n : n <= 30 ? 8u : 9u;
+    sheng_frame_gaps[kind] = sheng_frame_gaps[kind] + 1;
+    if (kind == 9u) return;
+    if (ns / 1000 > sheng_frame_gaps[10]) sheng_frame_gaps[10] = ns / 1000;
+    sheng_frame_gaps[11] = sheng_frame_gaps[11] + ns / 1000;
+}
 void native_legacy_swap_stage(unsigned stage) {
+    if (stage == 1) frameGap();
     const uint64_t now = probeNowUs();
     uint32_t total = swapEventCount;
     if (stage == 0) {
