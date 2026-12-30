@@ -100,6 +100,7 @@ constexpr uint32_t kGkSecretLen            = 32u;
 constexpr uint32_t kGkHandleLen            = 58u;
 constexpr uint32_t kGkRecordMagic          = 0x314b4746u; /* 'FGK1' */
 constexpr uint32_t kIdStoreMagic           = 0x31444946u; /* 'FID1' */
+constexpr uint32_t kIdStoreMagicV2         = 0x32444946u; /* 'FID2' */
 constexpr char kGkFilePath[]               = "/private/var/ngpu/fuxi-fp/gk_ios_501.bin";
 constexpr char kIdentitiesFilePath[]       = "/private/var/ngpu/fuxi-fp/identities.bin";
 
@@ -118,6 +119,15 @@ struct FpIdStore {
     uint32_t count;
     uint32_t ta_backed;
     struct fuxi_fp_identity_rec items[FUXI_FP_MAX_IDENTITIES];
+    uint32_t crc;
+} __attribute__((packed));
+
+struct FpIdStoreV2 {
+    uint32_t magic;
+    uint32_t count;
+    uint32_t ta_backed;
+    struct fuxi_fp_identity_rec items[FUXI_FP_MAX_IDENTITIES];
+    uint32_t ta_fids[FUXI_FP_MAX_IDENTITIES];
     uint32_t crc;
 } __attribute__((packed));
 
@@ -249,6 +259,7 @@ bool gTaTemplatesActive = false;
 
 /* In-kernel identity catalog (max 5 Touch ID fingers). */
 struct fuxi_fp_identity_rec gIdentities[FUXI_FP_MAX_IDENTITIES] = {};
+uint32_t gIdentityTaFids[FUXI_FP_MAX_IDENTITIES] = {};
 uint32_t gIdentityCount = 0;
 struct fuxi_fp_identity_rec gPendingEnroll = {};
 uint32_t gPendingSlot = 0;
@@ -282,6 +293,17 @@ static int fpApfsRwExact(const char *path, bool writeMode, void *buf, size_t len
 
 static void loadIdentitiesLocked() {
     if (gIdentitiesLoaded) return;
+    FpIdStoreV2 disk2 = {};
+    if (fpApfsRwExact(kIdentitiesFilePath, false, &disk2, sizeof(disk2)) == 0 &&
+        disk2.magic == kIdStoreMagicV2 && disk2.count <= FUXI_FP_MAX_IDENTITIES &&
+        crc32(0u, &disk2, offsetof(FpIdStoreV2, crc)) == disk2.crc) {
+        gIdentityCount = disk2.count;
+        gTaTemplatesActive = (disk2.ta_backed != 0u && disk2.count > 0u);
+        memcpy(gIdentities, disk2.items, sizeof(gIdentities));
+        memcpy(gIdentityTaFids, disk2.ta_fids, sizeof(gIdentityTaFids));
+        gIdentitiesLoaded = true;
+        return;
+    }
     FpIdStore disk = {};
     if (fpApfsRwExact(kIdentitiesFilePath, false, &disk, sizeof(disk)) == 0 &&
         disk.magic == kIdStoreMagic && disk.count <= FUXI_FP_MAX_IDENTITIES &&
@@ -289,17 +311,19 @@ static void loadIdentitiesLocked() {
         gIdentityCount = disk.count;
         gTaTemplatesActive = (disk.ta_backed != 0u && disk.count > 0u);
         memcpy(gIdentities, disk.items, sizeof(gIdentities));
+        memset(gIdentityTaFids, 0, sizeof(gIdentityTaFids));
     }
     gIdentitiesLoaded = true;
 }
 
 static void saveIdentitiesLocked() {
-    FpIdStore disk = {};
-    disk.magic = kIdStoreMagic;
+    FpIdStoreV2 disk = {};
+    disk.magic = kIdStoreMagicV2;
     disk.count = gIdentityCount;
     disk.ta_backed = gTaTemplatesActive ? 1u : 0u;
     memcpy(disk.items, gIdentities, sizeof(gIdentities));
-    disk.crc = crc32(0u, &disk, offsetof(FpIdStore, crc));
+    memcpy(disk.ta_fids, gIdentityTaFids, sizeof(gIdentityTaFids));
+    disk.crc = crc32(0u, &disk, offsetof(FpIdStoreV2, crc));
     (void)fpApfsRwExact(kIdentitiesFilePath, true, &disk, sizeof(disk));
 }
 
@@ -1097,6 +1121,7 @@ static int fpDevIoctl(dev_t dev, u_long cmd, caddr_t data, int fflag, struct pro
                     gTaTemplatesActive = true;
                 }
                 if (gIdentityCount < FUXI_FP_MAX_IDENTITIES) {
+                    gIdentityTaFids[gIdentityCount] = gPendingTaFid ? gPendingTaFid : gPendingSlot;
                     gIdentities[gIdentityCount++] = gPendingEnroll;
                     saveIdentitiesLocked();
                 }
@@ -1144,6 +1169,7 @@ static int fpDevIoctl(dev_t dev, u_long cmd, caddr_t data, int fflag, struct pro
             if (rc == 0) {
                 bool matched = false;
                 int32_t taRes = capTa;
+                uint32_t matchedTaFid = 0;
                 if (gTaTemplatesActive) {
                     /* SZAlgo::authImage (libgf_hal.so 0x3c448) uses 160-byte (0xa0) payload */
                     uint8_t authBuf[160] = {};
@@ -1151,6 +1177,11 @@ static int fpDevIoctl(dev_t dev, u_long cmd, caddr_t data, int fflag, struct pro
                     gProbe.last_auth_ta = (arc == 0) ? taRes : -arc;
                     matched = (arc == 0 && taRes == 0);
                     if (matched) {
+                        uint32_t f20 = fpLe32(authBuf + 0x20);
+                        uint32_t f28 = fpLe32(authBuf + 0x28);
+                        uint32_t f30 = fpLe32(authBuf + 0x30);
+                        uint32_t f38 = fpLe32(authBuf + 0x38);
+                        matchedTaFid = f28 ? f28 : (f30 ? f30 : (f20 ? f20 : f38));
                         uint8_t postBuf[44] = {};
                         (void)gfSendCmdLocked(kGfTargetBio, kGfCmdAuthPostAuth, postBuf, sizeof(postBuf));
                     }
@@ -1159,8 +1190,14 @@ static int fpDevIoctl(dev_t dev, u_long cmd, caddr_t data, int fflag, struct pro
                 }
                 mr->ta_status = taRes;
                 if (matched) {
+                    uint32_t pick = 0;
+                    if (matchedTaFid != 0) {
+                        for (uint32_t i = 0; i < gIdentityCount; ++i) {
+                            if (gIdentityTaFids[i] == matchedTaFid) { pick = i; break; }
+                        }
+                    }
                     mr->match_status = 1;
-                    mr->matched = gIdentities[0];
+                    mr->matched = gIdentities[pick];
                     if (mr->for_unlock) {
                         if (&native_aks_bio_unlocked) {
                             (void)native_aks_bio_unlocked();
@@ -1184,20 +1221,40 @@ static int fpDevIoctl(dev_t dev, u_long cmd, caddr_t data, int fflag, struct pro
         IOLockLock(lk);
         loadIdentitiesLocked();
         uint32_t dst = 0;
+        uint32_t delFids[FUXI_FP_MAX_IDENTITIES] = {};
+        uint32_t delCount = 0;
         for (uint32_t i = 0; i < gIdentityCount; ++i) {
             bool del = false;
             if (dr->mode == FUXI_FP_DELETE_ALL) del = true;
             else if (dr->mode == FUXI_FP_DELETE_ALL_UID && gIdentities[i].uid == dr->uid) del = true;
             else if (dr->mode == FUXI_FP_DELETE_BY_SLOT && gIdentities[i].slot_id == dr->slot_id) del = true;
             else if (dr->mode == FUXI_FP_DELETE_BY_UUID && memcmp(gIdentities[i].uuid, dr->uuid, 16) == 0) del = true;
-            if (!del) gIdentities[dst++] = gIdentities[i];
+            if (del) {
+                if (delCount < FUXI_FP_MAX_IDENTITIES) delFids[delCount++] = gIdentityTaFids[i];
+            } else {
+                gIdentityTaFids[dst] = gIdentityTaFids[i];
+                gIdentities[dst++] = gIdentities[i];
+            }
         }
         gIdentityCount = dst;
-        saveIdentitiesLocked();
         if (gIdentityCount == 0) gTaTemplatesActive = false;
+        saveIdentitiesLocked();
+        /* gf_fpcore_remove requires >= 0x78 (120 B): uid at +0x1c, finger_id at +0x20 (0 = remove all) */
         if (gFpApp.obj != 0) {
-            uint8_t remBuf[64] = {};
-            (void)gfSendCmdLocked(kGfTargetBio, kGfCmdAuthRemove, remBuf, sizeof(remBuf));
+            uint32_t rUid = kIosGkUid;
+            if (dr->mode == FUXI_FP_DELETE_ALL || dr->mode == FUXI_FP_DELETE_ALL_UID || gIdentityCount == 0) {
+                uint8_t remBuf[120] = {};
+                memcpy(remBuf + 0x1c, &rUid, 4);
+                (void)gfSendCmdLocked(kGfTargetBio, kGfCmdAuthRemove, remBuf, sizeof(remBuf));
+            } else {
+                for (uint32_t j = 0; j < delCount; ++j) {
+                    if (delFids[j] == 0) continue;
+                    uint8_t remBuf[120] = {};
+                    memcpy(remBuf + 0x1c, &rUid, 4);
+                    memcpy(remBuf + 0x20, &delFids[j], 4);
+                    (void)gfSendCmdLocked(kGfTargetBio, kGfCmdAuthRemove, remBuf, sizeof(remBuf));
+                }
+            }
         }
         dr->ta_status = 0;
         IOLockUnlock(lk);
@@ -1281,7 +1338,7 @@ extern "C" size_t fuxi_fp_format_status(char *buf, size_t cap) {
     int n = snprintf(buf, cap,
         "dev=%u probed=%u qtee=%d shm=%d env=%u lmask=0x%x ops=r%u/f%u/g%u/t%u "
         "gffuxi=%d(obj=%u) km=%d(obj=%u) wake=%d pdet=%d det=%d(res=%u,w=%08x:%08x:%08x:%08x) "
-        "init=s%d/a%d/b%d ldo=%u km=%d/%d/%d ae=%d ta=%u enr=%d/%d(f%u,r%u,sv%d) aut=%d rpmb=(c%u,i%d,s%u,w%u,x%d) seed=%u miss=%s g41=0x%x/0x%x g40=0x%x/0x%x fod=%u(%d,%d) lhbm=%u mesa=%u ids=%u last=%d/%d q=(%d,%d,%u:%u)",
+        "init=s%d/a%d/b%d ldo=%u km=%d/%d/%d ae=%d ta=%u enr=%d/%d(f%u,r%u,sv%d) aut=%d rpmb=(c%u,i%d,s%u,w%u,x%d) seed=%u vp=%u(%d) miss=%s g41=0x%x/0x%x g40=0x%x/0x%x fod=%u(%d,%d) lhbm=%u mesa=%u ids=%u last=%d/%d q=(%d,%d,%u:%u)",
         gProbe.dev_ready, gProbe.probed, gProbe.qtee_rc, qd.shm_mode, qd.client_env, qd.listeners_mask,
         qd.rpmb_ops, qd.fs_ops, qd.gpfs_ops, qd.time_ops,
         gProbe.gffuxi_rc, gProbe.gffuxi_obj, gProbe.km_rc, gProbe.km_obj,
@@ -1293,7 +1350,7 @@ extern "C" size_t fuxi_fp_format_status(char *buf, size_t cap) {
         gTaTemplatesActive ? 1u : 0u, gProbe.last_enr_rc, gProbe.last_enr_ta,
         gProbe.last_enr_fid, gProbe.last_enr_rem, gProbe.last_save_ta, gProbe.last_auth_ta,
         qd.rpmb_last_cmd, qd.rpmb_info_rc, qd.rpmb_sectors, qd.rpmb_rel_wr, qd.rpmb_xfer_rc,
-        qd.vfs_seeded, qd.vfs_last_miss[0] ? qd.vfs_last_miss : "-",
+        qd.vfs_seeded, qd.vfs_persisted, qd.vfs_sync_rc, qd.vfs_last_miss[0] ? qd.vfs_last_miss : "-",
         gProbe.gpio41_cfg, gProbe.gpio41_io, gProbe.gpio40_cfg, gProbe.gpio40_io,
         __atomic_load_n(&gFodDown, __ATOMIC_ACQUIRE),
         __atomic_load_n(&gFodX10, __ATOMIC_RELAXED),

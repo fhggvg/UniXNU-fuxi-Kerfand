@@ -42,6 +42,8 @@ struct fuxi_qtee_diag {
     uint32_t rpmb_rel_wr;
     int32_t  rpmb_xfer_rc;
     uint32_t vfs_seeded;
+    uint32_t vfs_persisted;
+    int32_t  vfs_sync_rc;
     char     vfs_last_miss[96];
 };
 

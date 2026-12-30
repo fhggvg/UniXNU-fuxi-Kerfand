@@ -14,11 +14,18 @@
 #include <kern/clock.h>
 #include <libkern/libkern.h>
 #include <sys/errno.h>
+#include <sys/fcntl.h>
+#include <sys/mount.h>
+#include <sys/uio.h>
+#include <sys/vnode.h>
+#include <sys/vnode_if.h>
 #include <stdarg.h>
 #include <string.h>
 
 #include "FuxiQtee.h"
 #include "ShengScm.h"
+
+extern "C" uint32_t crc32(uint32_t crc, const void *buf, size_t len);
 
 /* Existing UniXNU-fuxi kernel exports (ShengUfs & AdspFirmware). */
 extern "C" int native_ufs_rpmb_info(uint32_t *sectors512, uint32_t *rel_wr_count) __attribute__((weak_import));
@@ -87,12 +94,14 @@ constexpr uint32_t kMaxDynSlots       = 4u;
 constexpr uint16_t kDynObjIdBase      = 16u;
 constexpr size_t   kMaxMbnSize        = 24u * 1024u * 1024u;
 
-/* Isolated in-memory QTEE VFS (never writes Android persist) */
+/* Isolated QTEE VFS (read-only Android persist seed + APFS-backed TA persistence) */
 constexpr uint32_t kVfsMaxNodes       = 512u;
 constexpr uint32_t kVfsMaxFds         = 32u;
 constexpr size_t   kVfsPathMax        = 256u;
 constexpr size_t   kVfsMaxFileSize    = 4u * 1024u * 1024u;
-constexpr size_t   kVfsMaxTotalBytes  = 16u * 1024u * 1024u;
+constexpr size_t   kVfsMaxTotalBytes  = 24u * 1024u * 1024u;
+constexpr uint32_t kQteeVfsMagic      = 0x31534651u; /* 'QFS1' */
+constexpr char     kQteeVfsStorePath[] = "/private/var/ngpu/fuxi-fp/qtee_vfs.bin";
 
 constexpr uint32_t kLinuxORdWr        = 0x0002u;
 constexpr uint32_t kLinuxOCreat       = 0x0040u;
@@ -196,6 +205,7 @@ struct QteeDynRegion {
 struct VfsNode {
     bool used;
     bool is_dir;
+    bool persisted; /* true for TA-created/modified files persisted on APFS */
     uint64_t ino;
     char path[kVfsPathMax];
     uint8_t *data;
@@ -234,6 +244,10 @@ VfsFd gVfsFds[kVfsMaxFds] = {};
 size_t gVfsTotalBytes = 0;
 uint64_t gVfsNextIno = 100u;
 int32_t gFsLastErrno = 0;
+bool gVfsDirty = false;
+bool gVfsApfsLoaded = false;
+uint32_t gVfsPersistedCount = 0;
+int32_t gVfsSyncRc = 0;
 
 uint32_t gRpmbOps = 0, gFsOps = 0, gGpfsOps = 0, gTimeOps = 0;
 int32_t gLastSmcSr = 0, gLastObjRes = 0;
@@ -748,6 +762,188 @@ static void vfsSeedFromPersistLocked() {
     IOLog("[fuxi-qtee] seeded VFS read-only from persist ext4: %u files (%zu B)\n", gVfsSeededCount, gVfsTotalBytes);
 }
 
+struct QteeVfsHdr {
+    uint32_t magic;
+    uint32_t count;
+    uint32_t payload_bytes;
+    uint32_t crc;
+} __attribute__((packed));
+
+struct QteeVfsRecHdr {
+    uint16_t path_len;
+    uint16_t reserved;
+    uint32_t data_len;
+} __attribute__((packed));
+
+static int qteeApfsReadAll(const char *path, uint8_t **outBuf, size_t *outLen) {
+    *outBuf = nullptr;
+    *outLen = 0;
+    vfs_context_t ctx = vfs_context_kernel();
+    vnode_t vp = NULLVP;
+    int err = vnode_open(path, FREAD | O_NONBLOCK, 0, VNODE_LOOKUP_NOFOLLOW_ANY, &vp, ctx);
+    if (err != 0) return err;
+    struct vnode_attr va;
+    VATTR_INIT(&va);
+    VATTR_WANTED(&va, va_data_size);
+    err = vnode_getattr(vp, &va, ctx);
+    size_t sz = (err == 0 && VATTR_IS_SUPPORTED(&va, va_data_size)) ? (size_t)va.va_data_size : 0;
+    if (err == 0 && (sz < sizeof(QteeVfsHdr) || sz > kVfsMaxTotalBytes)) err = EINVAL;
+    uint8_t *buf = nullptr;
+    if (err == 0) {
+        buf = static_cast<uint8_t *>(IOMallocData(sz));
+        if (!buf) err = ENOMEM;
+    }
+    if (err == 0) {
+        int resid = 0;
+        err = vn_rdwr(UIO_READ, vp, reinterpret_cast<caddr_t>(buf), (int)sz, 0,
+                      UIO_SYSSPACE, 0, vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
+        if (err == 0 && resid != 0) err = EIO;
+    }
+    (void)vnode_close(vp, FREAD, ctx);
+    if (err != 0) {
+        if (buf) IOFreeData(buf, sz);
+        return err;
+    }
+    *outBuf = buf;
+    *outLen = sz;
+    return 0;
+}
+
+static int qteeApfsWriteAll(const char *path, const void *buf, size_t len) {
+    vfs_context_t ctx = vfs_context_kernel();
+    vnode_t vp = NULLVP;
+    int err = vnode_open(path, FWRITE | O_NONBLOCK | O_CREAT | O_TRUNC, 0600,
+                         VNODE_LOOKUP_NOFOLLOW_ANY, &vp, ctx);
+    if (err != 0) return err;
+    int resid = 0;
+    err = vn_rdwr(UIO_WRITE, vp, reinterpret_cast<caddr_t>(const_cast<void *>(buf)), (int)len, 0,
+                  UIO_SYSSPACE, IO_SYNC | IO_UNIT, vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
+    if (err == 0 && resid != 0) err = EIO;
+    if (err == 0) err = VNOP_FSYNC(vp, MNT_WAIT, ctx);
+    int cerr = vnode_close(vp, FWRITE, ctx);
+    return err != 0 ? err : cerr;
+}
+
+static void vfsLoadFromApfsLocked() {
+    if (gVfsApfsLoaded) return;
+    gVfsApfsLoaded = true;
+    uint8_t *raw = nullptr;
+    size_t rawLen = 0;
+    if (qteeApfsReadAll(kQteeVfsStorePath, &raw, &rawLen) != 0) return;
+    QteeVfsHdr hdr = {};
+    memcpy(&hdr, raw, sizeof(hdr));
+    if (hdr.magic != kQteeVfsMagic || hdr.count > kVfsMaxNodes ||
+        sizeof(hdr) + (size_t)hdr.payload_bytes != rawLen) {
+        IOFreeData(raw, rawLen);
+        return;
+    }
+    uint32_t c = crc32(0u, raw, offsetof(QteeVfsHdr, crc));
+    if (hdr.payload_bytes > 0) c = crc32(c, raw + sizeof(hdr), hdr.payload_bytes);
+    if (c != hdr.crc) {
+        IOLog("[fuxi-qtee] qtee_vfs.bin CRC mismatch, ignoring\n");
+        IOFreeData(raw, rawLen);
+        return;
+    }
+    size_t off = sizeof(hdr);
+    uint32_t loaded = 0;
+    for (uint32_t i = 0; i < hdr.count; ++i) {
+        if (off + sizeof(QteeVfsRecHdr) > rawLen) break;
+        QteeVfsRecHdr rh = {};
+        memcpy(&rh, raw + off, sizeof(rh));
+        off += sizeof(rh);
+        if (rh.path_len == 0 || rh.path_len >= kVfsPathMax || rh.data_len > kVfsMaxFileSize ||
+            off + rh.path_len + rh.data_len > rawLen) break;
+        char path[kVfsPathMax];
+        memcpy(path, raw + off, rh.path_len);
+        path[rh.path_len] = '\0';
+        off += rh.path_len;
+        const uint8_t *fdata = raw + off;
+        off += rh.data_len;
+
+        char norm[kVfsPathMax];
+        vfsNormPath(path, norm, sizeof(norm));
+        char parent[kVfsPathMax];
+        strlcpy(parent, norm, sizeof(parent));
+        char *sl = strrchr(parent, '/');
+        if (sl && sl != parent) { *sl = '\0'; (void)vfsEnsureDir(parent); }
+
+        int idx = vfsFind(norm);
+        if (idx < 0) idx = vfsAllocNode(norm, false);
+        if (idx < 0) break;
+        VfsNode &nd = gVfsNodes[idx];
+        if (nd.data) {
+            gVfsTotalBytes -= nd.cap;
+            IOFreeData(nd.data, nd.cap);
+            nd.data = nullptr; nd.size = 0; nd.cap = 0;
+        }
+        if (rh.data_len > 0) {
+            if (gVfsTotalBytes + rh.data_len > kVfsMaxTotalBytes) break;
+            uint8_t *copy = static_cast<uint8_t *>(IOMallocData(rh.data_len));
+            if (!copy) break;
+            memcpy(copy, fdata, rh.data_len);
+            nd.data = copy;
+            nd.size = rh.data_len;
+            nd.cap = rh.data_len;
+            gVfsTotalBytes += rh.data_len;
+        }
+        nd.is_dir = false;
+        nd.persisted = true;
+        loaded++;
+    }
+    gVfsPersistedCount = loaded;
+    IOLog("[fuxi-qtee] loaded %u persisted VFS files (%u B) from APFS\n", loaded, hdr.payload_bytes);
+    IOFreeData(raw, rawLen);
+}
+
+static void vfsSaveToApfsLocked() {
+    if (!gVfsDirty) return;
+    uint32_t count = 0;
+    size_t payloadBytes = 0;
+    for (uint32_t i = 0; i < kVfsMaxNodes; ++i) {
+        const VfsNode &nd = gVfsNodes[i];
+        if (!nd.used || nd.is_dir || !nd.persisted) continue;
+        size_t plen = strlen(nd.path);
+        if (plen == 0 || plen >= kVfsPathMax) continue;
+        count++;
+        payloadBytes += sizeof(QteeVfsRecHdr) + plen + nd.size;
+    }
+    size_t totalLen = sizeof(QteeVfsHdr) + payloadBytes;
+    uint8_t *out = static_cast<uint8_t *>(IOMallocData(totalLen));
+    if (!out) { gVfsSyncRc = -ENOMEM; return; }
+    QteeVfsHdr hdr = {};
+    hdr.magic = kQteeVfsMagic;
+    hdr.count = count;
+    hdr.payload_bytes = (uint32_t)payloadBytes;
+    size_t off = sizeof(hdr);
+    for (uint32_t i = 0; i < kVfsMaxNodes; ++i) {
+        const VfsNode &nd = gVfsNodes[i];
+        if (!nd.used || nd.is_dir || !nd.persisted) continue;
+        size_t plen = strlen(nd.path);
+        if (plen == 0 || plen >= kVfsPathMax) continue;
+        QteeVfsRecHdr rh = {};
+        rh.path_len = (uint16_t)plen;
+        rh.data_len = (uint32_t)nd.size;
+        memcpy(out + off, &rh, sizeof(rh)); off += sizeof(rh);
+        memcpy(out + off, nd.path, plen); off += plen;
+        if (nd.size > 0 && nd.data) { memcpy(out + off, nd.data, nd.size); off += nd.size; }
+    }
+    memcpy(out, &hdr, sizeof(hdr));
+    uint32_t c = crc32(0u, out, offsetof(QteeVfsHdr, crc));
+    if (payloadBytes > 0) c = crc32(c, out + sizeof(hdr), payloadBytes);
+    hdr.crc = c;
+    memcpy(out, &hdr, sizeof(hdr));
+
+    int err = qteeApfsWriteAll(kQteeVfsStorePath, out, totalLen);
+    IOFreeData(out, totalLen);
+    gVfsSyncRc = err;
+    if (err == 0) {
+        gVfsDirty = false;
+        gVfsPersistedCount = count;
+    } else {
+        IOLog("[fuxi-qtee] vfsSaveToApfs failed err=%d (count=%u bytes=%zu)\n", err, count, totalLen);
+    }
+}
+
 static int vfsCreateOrOpen(const char *raw_path, uint32_t flags) {
     char norm[kVfsPathMax];
     vfsNormPath(raw_path, norm, sizeof(norm));
@@ -768,8 +964,12 @@ static int vfsCreateOrOpen(const char *raw_path, uint32_t flags) {
         }
         idx = vfsAllocNode(norm, false);
         if (idx < 0) { gFsLastErrno = ENOSPC; return -1; }
+        gVfsNodes[idx].persisted = true;
+        gVfsDirty = true;
     } else if (flags & kLinuxOTrunc) {
         gVfsNodes[idx].size = 0;
+        gVfsNodes[idx].persisted = true;
+        gVfsDirty = true;
     }
     for (uint32_t i = 0; i < kVfsMaxFds; ++i) {
         if (!gVfsFds[i].used) {
@@ -807,6 +1007,8 @@ static int vfsWriteFd(int fd, const uint8_t *src, size_t len) {
     if (len) memcpy(nd.data + f.offset, src, len);
     f.offset += len;
     if (f.offset > nd.size) nd.size = f.offset;
+    nd.persisted = true;
+    gVfsDirty = true;
     gFsLastErrno = 0;
     return (int)len;
 }
@@ -834,6 +1036,7 @@ static void vfsUnlink(const char *raw_path) {
     vfsNormPath(raw_path, norm, sizeof(norm));
     int idx = vfsFind(norm);
     if (idx < 0) return;
+    if (gVfsNodes[idx].persisted) gVfsDirty = true;
     if (gVfsNodes[idx].data) {
         gVfsTotalBytes -= gVfsNodes[idx].cap;
         IOFreeData(gVfsNodes[idx].data, gVfsNodes[idx].cap);
@@ -1015,6 +1218,8 @@ static void listenerDispatchFs(uint8_t *buf, size_t buf_len) {
         if (idx >= 0) {
             vfsUnlink(nt);
             strlcpy(gVfsNodes[idx].path, nt, sizeof(gVfsNodes[idx].path));
+            gVfsNodes[idx].persisted = true;
+            gVfsDirty = true;
             wrI32(buf + 4, 0);
         } else {
             gFsLastErrno = ENOENT;
@@ -1119,6 +1324,8 @@ static void listenerDispatchGpfs(uint8_t *buf, size_t buf_len) {
         if (idx >= 0) {
             vfsUnlink(nt);
             strlcpy(gVfsNodes[idx].path, nt, sizeof(gVfsNodes[idx].path));
+            gVfsNodes[idx].persisted = true;
+            gVfsDirty = true;
             wrI32(buf + 4, 0);
         } else {
             wrI32(buf + 4, ENOENT);
@@ -1537,6 +1744,7 @@ static int ensureInitLocked() {
     }
 
     vfsSeedFromPersistLocked();
+    vfsLoadFromApfsLocked();
 
     for (uint32_t i = 0; i < kNumListeners; ++i) {
         QteeListener &l = gListeners[i];
@@ -1652,6 +1860,8 @@ extern "C" void fuxi_qtee_get_diag(struct fuxi_qtee_diag *out) {
     out->rpmb_rel_wr = gRpmbRelWr;
     out->rpmb_xfer_rc = gRpmbXferRc;
     out->vfs_seeded = gVfsSeededCount;
+    out->vfs_persisted = gVfsPersistedCount;
+    out->vfs_sync_rc = gVfsSyncRc;
     strlcpy(out->vfs_last_miss, gVfsLastMiss, sizeof(out->vfs_last_miss));
 }
 
@@ -1819,6 +2029,7 @@ extern "C" int fuxi_qtee_compat_send(const struct fuxi_qtee_compat_app *app,
     uint32_t oi[4] = { 0, 0, 0, 0 };
     int32_t res = -1;
     int rc = qteeInvoke(app->obj, kCompatAppSend, bi, 4, bo, 2, oi, 4, nullptr, 0, &res);
+    if (gVfsDirty) vfsSaveToApfsLocked();
     IOLockUnlock(lk);
     if (rc != 0) return rc;
     return (res == kObjOk) ? 0 : EIO;
@@ -1909,6 +2120,7 @@ extern "C" int fuxi_qtee_compat_send_modified2(const struct fuxi_qtee_compat_app
 
     flushDynRegionHandle(ion0_handle);
     flushDynRegionHandle(ion1_handle);
+    if (gVfsDirty) vfsSaveToApfsLocked();
     IOLockUnlock(lk);
     if (rc != 0) return rc;
     return (res == kObjOk) ? 0 : EIO;
