@@ -51,11 +51,12 @@ diff --git a/osfmk/kern/sched_clutch.c b/osfmk/kern/sched_clutch.c
 index 815dfc5..a1dd133 100644
 --- a/osfmk/kern/sched_clutch.c
 +++ b/osfmk/kern/sched_clutch.c
-@@ -2012,6 +2012,15 @@ sched_clutch_bucket_group_cpu_usage_update(
+@@ -2012,6 +2012,16 @@ sched_clutch_bucket_group_cpu_usage_update(
  	os_atomic_add(&(clutch_bucket_group->scbg_cpu_data.cpu_data.scbcd_cpu_used), (clutch_cpu_data_t)delta, relaxed);
  }
  
 +extern int sheng_edge_prime_cpu;
++extern volatile uint32_t sheng_sched_low_power;
 +extern int sheng_edge_gpu_render_boost;
 +extern int sheng_edge_ep_bg_keep;
 +extern int sheng_edge_gold_spill_e;
@@ -360,18 +361,21 @@ index 815dfc5..a1dd133 100644
  static bool
  sched_edge_thread_avoid_processor(processor_t processor, thread_t thread, ast_t reason)
  {
-@@ -5712,6 +5911,37 @@ sched_edge_thread_avoid_processor(processor_t processor, thread_t thread, ast_t
+@@ -5712,6 +5912,49 @@ sched_edge_thread_avoid_processor(processor_t processor, thread_t thread, ast_t
  		return false;
  	}
  
 +#if __AMP__
-+	/* Intra-PSET Prime X3 rescue: rebalance active GPU render threads stranded on Gold back to Prime CPU 7. */
++	/* Intra-PSET Prime X3 rescue: rebalance active GPU render threads (role >= 3) and,
++	 * outside Power Save / active GPU render lease, stranded 1T FG/DF threads (role >= 1)
++	 * off Gold back onto idle Prime CPU 7. */
 +	if (processor->processor_set->pset_type == PSET_AMP_P &&
 +	    sheng_edge_prime_cpu >= 0 && sheng_edge_prime_cpu < 64 &&
 +	    processor->cpu_id != sheng_edge_prime_cpu &&
 +	    thread->sched_pri < BASEPRI_RTQUEUES &&
 +	    sheng_edge_gpu_render_boost != 0) {
 +		const uint32_t role = sheng_sched_thread_prime_role_ext(thread);
++		const bool low_power = (__atomic_load_n(&sheng_sched_low_power, __ATOMIC_RELAXED) != 0);
 +		if (role >= 3u) {
 +			processor_set_t pset = processor->processor_set;
 +			const uint64_t prime_bit = 1ULL << sheng_edge_prime_cpu;
@@ -390,6 +394,15 @@ index 815dfc5..a1dd133 100644
 +						return true;
 +					}
 +				}
++			}
++		} else if (role >= 1u && !low_power && (reason & (AST_QUANTUM | AST_REBALANCE)) != 0 &&
++		           !sheng_sched_has_active_gpu_render()) {
++			processor_set_t pset = processor->processor_set;
++			const uint64_t prime_bit = 1ULL << sheng_edge_prime_cpu;
++			if ((pset->recommended_bitmask & prime_bit) != 0 &&
++			    (pset->pending_AST_URGENT_cpu_mask & prime_bit) == 0 &&
++			    (pset->cpu_state_map[PROCESSOR_IDLE] & prime_bit) != 0) {
++				return true;
 +			}
 +		}
 +	}
@@ -412,7 +425,7 @@ index 815dfc5..a1dd133 100644
  		/*
  		 * Thread isn't allowed to be here, according to the edge migration graph.
  		 * Perhaps the thread's priority or boundness or its thread group's preferred
-@@ -5889,9 +6124,59 @@ sched_edge_running_rebal_candidate_best_eligible_cpu(processor_set_t idle_pset,
+@@ -5889,9 +6137,75 @@ sched_edge_running_rebal_candidate_best_eligible_cpu(processor_set_t idle_pset,
   * Called with idle_pset's lock held but drops it before returning.
   */
  static bool
@@ -421,18 +434,26 @@ index 815dfc5..a1dd133 100644
  {
  	assert(idle_processor == current_processor());
 +#if __AMP__
-+	/* Active pull onto idle Prime X3: if a Gold core is running an active GPU render thread (role >= 3),
-+	 * IPI it to rebalance onto idle Prime CPU 7 immediately (rate-limited to >= 500 us). */
++	/* Active pull onto idle Prime X3:
++	 * 1) Active GPU render thread (role >= 3) on Gold -> IPI rebalance (rate-limited >= 500 us).
++	 * 2) Outside Power Save (!sheng_sched_low_power) and when no GPU render lease is active,
++	 *    pull highest-role/pri FG/DF thread (role >= 1) off Gold onto idle Prime CPU 7 (>= 2 ms). */
 +	if (idle_pset->pset_type == PSET_AMP_P &&
 +	    sheng_edge_prime_cpu >= 0 && sheng_edge_prime_cpu < 64 &&
 +	    idle_processor->cpu_id == sheng_edge_prime_cpu &&
 +	    sheng_edge_gpu_render_boost != 0) {
 +		static uint64_t sheng_prime_pull_interval_abs;
++		static uint64_t sheng_prime_1t_pull_interval_abs;
 +		static uint64_t sheng_prime_last_pull_abs;
 +		uint64_t interval = os_atomic_load(&sheng_prime_pull_interval_abs, relaxed);
 +		if (interval == 0) {
 +			nanoseconds_to_absolutetime(500ULL * NSEC_PER_USEC, &interval);
 +			os_atomic_store(&sheng_prime_pull_interval_abs, interval, relaxed);
++		}
++		uint64_t interval_1t = os_atomic_load(&sheng_prime_1t_pull_interval_abs, relaxed);
++		if (interval_1t == 0) {
++			nanoseconds_to_absolutetime(2000ULL * NSEC_PER_USEC, &interval_1t);
++			os_atomic_store(&sheng_prime_1t_pull_interval_abs, interval_1t, relaxed);
 +		}
 +		const uint64_t now = mach_absolute_time();
 +		const uint64_t last = os_atomic_load(&sheng_prime_last_pull_abs, relaxed);
@@ -441,16 +462,24 @@ index 815dfc5..a1dd133 100644
 +			    ~os_atomic_load(&idle_pset->pending_AST_PREEMPT_cpu_mask, relaxed) &
 +			    ~(1ULL << sheng_edge_prime_cpu);
 +			int best_cpu = -1;
++			uint32_t best_role = 0u;
 +			integer_t best_pri = -1;
++			const bool allow_1t_pull =
++			    (__atomic_load_n(&sheng_sched_low_power, __ATOMIC_RELAXED) == 0) &&
++			    !sheng_sched_has_active_gpu_render() &&
++			    (last == 0 || (now > last && (now - last) >= interval_1t));
++			const uint32_t min_role = allow_1t_pull ? 1u : 3u;
 +			for (int cpuid = lsb_first(running_map); cpuid >= 0; cpuid = lsb_next(running_map, cpuid)) {
-+				if (sheng_sched_cpu_running_role(cpuid) < 3u) {
++				const uint32_t crole = sheng_sched_cpu_running_role(cpuid);
++				if (crole < min_role) {
 +					continue;
 +				}
 +				processor_t cand = processor_array[cpuid];
 +				if (cand == PROCESSOR_NULL || cand->current_is_bound || cand->current_pri >= BASEPRI_RTQUEUES) {
 +					continue;
 +				}
-+				if (cand->current_pri > best_pri) {
++				if (crole > best_role || (crole == best_role && cand->current_pri > best_pri)) {
++					best_role = crole;
 +					best_pri = cand->current_pri;
 +					best_cpu = cpuid;
 +				}

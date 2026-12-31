@@ -1292,7 +1292,7 @@ void governorThread(void *, wait_result_t) {
             const uint32_t stateKHz = (rd32(w.va, kRegDomainState) & 0xff) * kXoKHz;
             unsigned want = effMax;
             const uint64_t fastRampBusy = (powerMode == SHENG_PM_LOW_POWER) ? 750ull
-                : (highPerf ? 480ull : 600ull);
+                : (highPerf ? 400ull : 550ull);
             if (busy[d] < fastRampBusy) {
                 const uint64_t need = (uint64_t)curKHz * busy[d] * 150 / 100000;
                 want = 0;
@@ -1359,8 +1359,8 @@ void governorThread(void *, wait_result_t) {
                               &sheng_thermal_boost_snapshot ? &tsnap : nullptr, tsnapHave) &&
                 !d2MultiGoldRailBlock && !((gameKneeActive || antiLmhActive) && d > 0u);
             const uint64_t boostBusyMin = highPerf
-                ? (d == 2 ? 520ull : 680ull)
-                : ((!gThermalLegacy && d == 2) ? 680ull : 820ull);
+                ? (d == 2 ? 400ull : 580ull)
+                : ((!gThermalLegacy && d == 2) ? 580ull : 750ull);
             if (extremePerf) {
                 want = (l.hasBoost && (extremeTherm || boostAllowed)) ? l.count : nonTurboMax;
             } else if (boostAllowed && busy[d] >= boostBusyMin) {

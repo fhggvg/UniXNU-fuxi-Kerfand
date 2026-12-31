@@ -121,12 +121,12 @@ static inline uint32_t sheng_cpufreq_mem_tier_ex(
     }
     if (power_mode == 2u) {
         /* Performance (性能): immediate LPDDR5X-8533 tier 2 on any 1T/MT compute or HID burst, idle still tier 0. */
-        if (heavy_framing || boost || d2_busy_pm >= 250u || d1_busy_pm >= 150u || sum_busy_pm >= 1000u) return 2u;
+        if (heavy_framing || boost || d2_busy_pm >= 200u || d1_busy_pm >= 150u || sum_busy_pm >= 900u) return 2u;
         if (d2_busy_pm >= 100u || d1_busy_pm >= 100u || d0_busy_pm >= 300u || sum_busy_pm >= 500u) return 1u;
         return 0u;
     }
-    /* Balanced (均衡): full LPDDR5X-8533 on 1T Gold/Prime load (1 full Gold core: d1>=245 && sum>=850) while light/idle stays tier 0. */
-    if (heavy_framing || d2_busy_pm >= 400u || (d1_busy_pm >= 245u && sum_busy_pm >= 850u) || sum_busy_pm >= 1800u) return 2u;
+    /* Balanced (均衡): full LPDDR5X-8533 on 1T Prime/Gold load (1 full Prime or Gold core) while light/idle stays tier 0. */
+    if (heavy_framing || d2_busy_pm >= 350u || (d1_busy_pm >= 245u && sum_busy_pm >= 850u) || sum_busy_pm >= 1800u) return 2u;
     if (boost || d2_busy_pm >= 200u || d1_busy_pm >= 280u || d0_busy_pm >= 480u || sum_busy_pm >= 1200u) return 1u;
     return 0u;
 }
