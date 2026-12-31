@@ -826,7 +826,13 @@ static int qteeApfsWriteAll(const char *path, const void *buf, size_t len) {
     err = vn_rdwr(UIO_WRITE, vp, reinterpret_cast<caddr_t>(const_cast<void *>(buf)), (int)len, 0,
                   UIO_SYSSPACE, IO_SYNC | IO_UNIT, vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
     if (err == 0 && resid != 0) err = EIO;
-    if (err == 0) err = VNOP_FSYNC(vp, MNT_WAIT, ctx);
+    if (err == 0) {
+        struct vnode_attr va;
+        VATTR_INIT(&va);
+        VATTR_SET(&va, va_data_size, (uint64_t)len);
+        (void)vnode_setattr(vp, &va, ctx);
+        err = VNOP_FSYNC(vp, MNT_WAIT, ctx);
+    }
     int cerr = vnode_close(vp, FWRITE, ctx);
     return err != 0 ? err : cerr;
 }
@@ -840,10 +846,11 @@ static void vfsLoadFromApfsLocked() {
     QteeVfsHdr hdr = {};
     memcpy(&hdr, raw, sizeof(hdr));
     if (hdr.magic != kQteeVfsMagic || hdr.count > kVfsMaxNodes ||
-        sizeof(hdr) + (size_t)hdr.payload_bytes != rawLen) {
+        sizeof(hdr) + (size_t)hdr.payload_bytes > rawLen) {
         IOFreeData(raw, rawLen);
         return;
     }
+    const size_t validEnd = sizeof(hdr) + (size_t)hdr.payload_bytes;
     uint32_t c = crc32(0u, raw, offsetof(QteeVfsHdr, crc));
     if (hdr.payload_bytes > 0) c = crc32(c, raw + sizeof(hdr), hdr.payload_bytes);
     if (c != hdr.crc) {
@@ -854,12 +861,12 @@ static void vfsLoadFromApfsLocked() {
     size_t off = sizeof(hdr);
     uint32_t loaded = 0;
     for (uint32_t i = 0; i < hdr.count; ++i) {
-        if (off + sizeof(QteeVfsRecHdr) > rawLen) break;
+        if (off + sizeof(QteeVfsRecHdr) > validEnd) break;
         QteeVfsRecHdr rh = {};
         memcpy(&rh, raw + off, sizeof(rh));
         off += sizeof(rh);
         if (rh.path_len == 0 || rh.path_len >= kVfsPathMax || rh.data_len > kVfsMaxFileSize ||
-            off + rh.path_len + rh.data_len > rawLen) break;
+            off + rh.path_len + rh.data_len > validEnd) break;
         char path[kVfsPathMax];
         memcpy(path, raw + off, rh.path_len);
         path[rh.path_len] = '\0';
