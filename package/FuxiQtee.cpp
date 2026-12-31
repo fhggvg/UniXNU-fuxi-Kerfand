@@ -474,6 +474,13 @@ static int qteeShmAlloc(QteeShm *shm, size_t size) {
 
 static void qteeShmFree(QteeShm *shm) {
     if (!shm || !shm->desc) return;
+    for (size_t i = 0; i < kPreallocSlots; ++i) {
+        if (gPreallocPool[i].desc == shm->desc) {
+            gPreallocPool[i].claimed = false;
+            memset(shm, 0, sizeof(*shm));
+            return;
+        }
+    }
     shm->desc->complete(kIODirectionInOut);
     shm->desc->release();
     memset(shm, 0, sizeof(*shm));

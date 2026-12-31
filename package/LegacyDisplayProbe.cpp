@@ -52,6 +52,7 @@ extern "C" void unixnu_fairplay_pager_init(void) __attribute__((weak_import));
 extern "C" void fuxi_cpufreq_display_power(bool on);
 extern "C" void fuxi_gpu_display_power(bool on);
 extern "C" void fuxi_wifi_display_power(bool on);
+extern "C" void fuxi_qtee_prealloc_boot_buffers(void) __attribute__((weak_import));
 extern "C" void native_touch_probe(void);
 extern "C" void native_hid_input_probe(void);
 extern "C" volatile uint32_t native_gpu_power_stage, native_gpu_metal_stage, native_gpu_probe_done;
@@ -1270,6 +1271,8 @@ void native_legacy_display_late_probe(void) {
                         sheng_thermal_probe();
                         sheng_thermal_level_probe();
                         sheng_cpufreq_probe();
+                        // Reserve physically contiguous QTEE buffers (gffuxi TA + ION + GPFS) before GPU/Video/userspace fragment RAM.
+                        if (&fuxi_qtee_prealloc_boot_buffers) fuxi_qtee_prealloc_boot_buffers();
                         // Bring up Adreno 740 and publish AGXAccelerator BEFORE launchd/backboardd starts
                         // so CARenderServer discovers Metal on its very first IOServiceMatching("IOAcceleratorES").
                         sheng_gpu_power_probe();
