@@ -1235,7 +1235,7 @@ void governorThread(void *, wait_result_t) {
         // when GPU busy is genuine (>= 80 pm or sustained renderFraming with >= 50 pm).
         const bool activeGpuLoad = hasGpuRender && (gpuBusyPm >= 80u || (renderFraming && gpuBusyPm >= 50u));
         const bool extremeTherm = readExtremeThermal();
-        const bool extremePerf = readExtremePerf();
+        const bool extremePerf = readExtremePerf() && !panelOff;
         const bool highPerf = (powerMode == SHENG_PM_HIGH_POWER) || extremePerf;
         const int gameKneeAllow = (!gThermalLegacy && !highPerf && !extremeTherm && gGameKneeEnabled && !panelOff && powerMode != SHENG_PM_LOW_POWER) ? 1 : 0;
         const bool gameKneeActive = sheng_game_knee_update(
@@ -1362,7 +1362,8 @@ void governorThread(void *, wait_result_t) {
                 ? (d == 2 ? 400ull : 580ull)
                 : ((!gThermalLegacy && d == 2) ? 580ull : 750ull);
             if (extremePerf) {
-                want = (l.hasBoost && (extremeTherm || boostAllowed)) ? l.count : nonTurboMax;
+                const bool multiGoldBlock = (d == 2 && d1HotCores >= 2u);
+                want = (l.hasBoost && !multiGoldBlock && (extremeTherm || boostAllowed)) ? l.count : nonTurboMax;
             } else if (boostAllowed && busy[d] >= boostBusyMin) {
                 want = l.count;
             }
