@@ -108,6 +108,8 @@ int fuxi_mm_rail_get(uint32_t client_bit);
 void fuxi_mm_rail_put(uint32_t client_bit);
 uint32_t fuxi_mm_rail_active_mask(void);
 uint32_t fuxi_mm_rail_clients_mask(void);
+enum { FUXI_CAMERA_PORT_HF, FUXI_CAMERA_PORT_SF, FUXI_CAMERA_PORT_ICP };
+int fuxi_camera_set_bw(uint32_t port, uint64_t ab_bytes_per_s, uint64_t ib_bytes_per_s);
 
 #ifdef __cplusplus
 }

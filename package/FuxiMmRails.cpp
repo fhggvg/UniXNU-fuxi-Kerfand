@@ -165,3 +165,11 @@ extern "C" uint32_t fuxi_mm_rail_active_mask(void) {
 extern "C" uint32_t fuxi_mm_rail_clients_mask(void) {
     return __atomic_load_n(&gMm.state.clients_mask, __ATOMIC_ACQUIRE);
 }
+
+extern "C" int fuxi_camera_set_bw(uint32_t port, uint64_t ab_bytes_per_s, uint64_t ib_bytes_per_s) {
+    (void)port;
+    (void)ab_bytes_per_s;
+    (void)ib_bytes_per_s;
+    /* Without board ICC framework, return -ENODEV so FuxiCamera falls back to QCOM_CAM_BW_DIRECT. */
+    return -ENODEV;
+}

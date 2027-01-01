@@ -513,21 +513,11 @@ SYSCTL_PROC(_hw, OID_AUTO, unixnu_touch,
             CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
             fuxi_sysctl_touch, "A", d_fuxi_touch);
 
-/* Default fallbacks for optional board ICC / camera JPEG hooks used by upstream drivers
- * (FuxiFtsTouch, ShengUfs, QcomIris) so static XNU kernel links without chained fixup imports. */
+/* Default fallbacks for optional board ICC hooks used by upstream drivers
+ * (FuxiFtsTouch, ShengUfs) so static XNU kernel links without chained fixup imports. */
 int fuxi_icc_enable_client(const char *client, int enable) {
     (void)client; (void)enable; return 0;
 }
 int native_ufs_bus_vote(int on) {
     (void)on; return 0;
-}
-int qcom_camera_jpeg_available(void) {
-    return 0;
-}
-int qcom_camera_jpeg_encode(void *src, uint32_t w, uint32_t h, uint32_t stride,
-                            uint64_t luma, uint64_t chroma, void *dst,
-                            uint32_t dst_cap, uint32_t quality, uint32_t *out_len) {
-    (void)src; (void)w; (void)h; (void)stride; (void)luma; (void)chroma;
-    (void)dst; (void)dst_cap; (void)quality; (void)out_len;
-    return -19;
 }
