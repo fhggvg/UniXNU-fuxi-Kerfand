@@ -180,8 +180,8 @@ text_fixups = [
   "dyld_shared_cache_arm64e.13,324280,08014039,08008052",
   # BWPreviewStitcherRenderer init: store 0 in _multiCameraStitchingEnabled, derive the two dependent fields as if 1.
   "dyld_shared_cache_arm64e.13,1f29ec,78a20039,7fa20039",
-  "dyld_shared_cache_arm64e.13,1f2a3c,68a20039,28008052",
-  "dyld_shared_cache_arm64e.13,1f2a88,68a20039,28008052",
+  "dyld_shared_cache_arm64e.13,1f2a3c,68a24039,28008052",
+  "dyld_shared_cache_arm64e.13,1f2a88,68a24039,28008052",
   # V57AP (24A446) CommCenter: physical-SIM-only fuxi has no eSIM/eUICC, so 22CellularPlanController
   # getDeviceInfo never invokes its completion handler, hanging SpringBoard (copyMobileEquipmentInfo:)
   # and Settings -> Cellular (getDeviceInfo:). Branch directly to the clean Registry-unlock epilogue.
