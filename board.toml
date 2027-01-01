@@ -188,7 +188,7 @@ text_fixups = [
   "CommCenter,1792224,a00100b4,0d000014",
   "CommCenter,911e44,400300b4,1a000014",
 ]
-# Static switches (owner-staged-apps, owner-dataprotect, uefi-watchdog, timebase-user, cs-lazy,
+# Static switches (staged-apps, owner-dataprotect, uefi-watchdog, timebase-user, cs-lazy,
 # armcpu-edge, armcpu-psci-idle, wifi-aspm, native-ufs-ah8, vsync-fixed, boot-payload-release,
 # thermal, thermal-ms, thermal-level, cpufreq-boost, board-clock, gpu-pool, platform-sleep,
 # gop-timed-present, kernel_stack_pages, gpu-owned-coherent, disable-watchdogd,
