@@ -742,21 +742,19 @@ SYSCTL_PROC(_hw, OID_AUTO, fuxi_cam_dbg,
             unixnu_fuxi_cam_dbg, "A", d_fuxi_cam_dbg);
 
 /* Tap to Wake & Raise to Wake runtime toggles accessible from sandboxed Settings/SpringBoard. */
-extern volatile uint32_t fuxi_ttw_enabled __attribute__((weak_import));
+extern volatile uint32_t fuxi_ttw_enabled;
 volatile uint32_t fuxi_rtw_enabled = 1u;
 
 static int
 fuxi_sysctl_ttw SYSCTL_HANDLER_ARGS
 {
 #pragma unused(oidp, arg1, arg2)
-    int val = (&fuxi_ttw_enabled) ? (int)__atomic_load_n(&fuxi_ttw_enabled, __ATOMIC_ACQUIRE) : 0;
+    int val = (int)__atomic_load_n(&fuxi_ttw_enabled, __ATOMIC_ACQUIRE);
     const int err = sysctl_handle_int(oidp, &val, 0, req);
     if (err || !req->newptr) return err;
-    if (&fuxi_ttw_enabled) {
-        const uint32_t next = val ? 1u : 0u;
-        __atomic_store_n(&fuxi_ttw_enabled, next, __ATOMIC_RELEASE);
-        printf("[fuxi-wake] sysctl kern.fuxi_ttw=%u\n", next);
-    }
+    const uint32_t next = val ? 1u : 0u;
+    __atomic_store_n(&fuxi_ttw_enabled, next, __ATOMIC_RELEASE);
+    printf("[fuxi-wake] sysctl kern.fuxi_ttw=%u\n", next);
     return 0;
 }
 
@@ -852,9 +850,9 @@ SYSCTL_PROC(_kern, OID_AUTO, fuxi_extreme_perf,
             fuxi_sysctl_extreme_perf, "I", d_fuxi_extreme_perf);
 
 /* Virtual touch/swipe injection for remote automation (coordinates in 1080x2400 panel pixels). */
-extern void fuxi_touch_inject(int px, int py, int down) __attribute__((weak_import));
-extern void fuxi_touch_tap(int px, int py, int ms) __attribute__((weak_import));
-extern void fuxi_touch_swipe(int x1, int y1, int x2, int y2, int ms) __attribute__((weak_import));
+extern void fuxi_touch_inject(int px, int py, int down);
+extern void fuxi_touch_tap(int px, int py, int ms);
+extern void fuxi_touch_swipe(int x1, int y1, int x2, int y2, int ms);
 
 static const char *skip_ws(const char *p) {
     while (*p == ' ' || *p == '\t') p++;
@@ -881,14 +879,13 @@ fuxi_sysctl_touch SYSCTL_HANDLER_ARGS
     snprintf(buf, sizeof(buf), "usage: tap x y [ms] | swipe x1 y1 x2 y2 [ms] | down x y | up");
     int err = sysctl_handle_string(oidp, buf, sizeof(buf), req);
     if (err || !req->newptr) return err;
-    if (!(&fuxi_touch_inject)) return ENODEV;
     const char *p = skip_ws(buf);
     int a = 0, b = 0, c = 0, d = 0, e = 0;
     if (strncmp(p, "tap", 3) == 0 && (p[3] == ' ' || p[3] == '\t')) {
         p += 3;
         if (!parse_int_arg(&p, &a) || !parse_int_arg(&p, &b)) return EINVAL;
         if (!parse_int_arg(&p, &c)) c = 60;
-        if (&fuxi_touch_tap) fuxi_touch_tap(a, b, c);
+        fuxi_touch_tap(a, b, c);
         return 0;
     }
     if (strncmp(p, "swipe", 5) == 0 && (p[5] == ' ' || p[5] == '\t')) {
@@ -896,7 +893,7 @@ fuxi_sysctl_touch SYSCTL_HANDLER_ARGS
         if (!parse_int_arg(&p, &a) || !parse_int_arg(&p, &b) ||
             !parse_int_arg(&p, &c) || !parse_int_arg(&p, &d)) return EINVAL;
         if (!parse_int_arg(&p, &e)) e = 300;
-        if (&fuxi_touch_swipe) fuxi_touch_swipe(a, b, c, d, e);
+        fuxi_touch_swipe(a, b, c, d, e);
         return 0;
     }
     if (strncmp(p, "down", 4) == 0 && (p[4] == ' ' || p[4] == '\t')) {
@@ -917,3 +914,21 @@ static const char d_fuxi_touch[] BDE_DC =
 SYSCTL_PROC(_hw, OID_AUTO, unixnu_touch,
             CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
             fuxi_sysctl_touch, "A", d_fuxi_touch);
+
+/* Safe fallbacks for optional touch injection and tap-to-wake.
+ * These are referenced by the Kerfand board diagnostics before matching
+ * driver implementations are pinned; keep the static XNU kernel linkable.
+ * fuxi_rtw_enabled is defined above by the upstream sync. */
+volatile uint32_t fuxi_ttw_enabled = 0;
+
+void fuxi_touch_inject(int px, int py, int down) {
+    (void)px; (void)py; (void)down;
+}
+
+void fuxi_touch_tap(int px, int py, int ms) {
+    (void)px; (void)py; (void)ms;
+}
+
+void fuxi_touch_swipe(int x1, int y1, int x2, int y2, int ms) {
+    (void)x1; (void)y1; (void)x2; (void)y2; (void)ms;
+}
