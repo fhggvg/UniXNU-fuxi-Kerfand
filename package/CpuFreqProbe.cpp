@@ -48,6 +48,7 @@
 #include <string.h>
 #include "AppsSmmuLock.h"
 #include "CpuFreqSnapshot.h"
+#include "FuxiIcc.h"
 #include "QcomRpmh.h"
 #include "ShengPowerPolicy.h"
 #include "ThermalProbe.h"
@@ -1888,6 +1889,7 @@ extern "C" void sheng_cpufreq_probe(void) {
     gCapKHz = capMHz * 1000;
     for (unsigned d = 0; d < 3; ++d) mapWindow(gDomain[d], kDomainBase[d]);
     mapWindow(gL3, kL3Base);
+    fuxi_icc_start();
     if (mode >= 4) initMemBcm();
     gMode = mode;
     sheng_cpufreq_poll();
@@ -1896,4 +1898,16 @@ extern "C" void sheng_cpufreq_probe(void) {
         thread_t thread = nullptr;
         if (kernel_thread_start(governorThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
     }
+}
+
+extern "C" int sheng_cpufreq_floor_control(int set, int value) {
+    (void)set;
+    (void)value;
+    return 0;
+}
+
+extern "C" int sheng_cpufreq_clocks_text(char *out, size_t capacity, int clear) {
+    (void)clear;
+    if (!out || capacity == 0u) return 0;
+    return (int)sheng_cpufreq_snapshot_text(out, capacity);
 }
