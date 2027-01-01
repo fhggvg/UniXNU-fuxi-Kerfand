@@ -2082,7 +2082,7 @@ static int cmdOpenUrl(int argc, char **argv) {
     }
 }
 
-static int cmdTap(int argc, char **argv) {
+static int cmdTapKernel(int argc, char **argv) {
     if (argc < 3 || argc > 4) {
         fprintf(stderr, "usage: tap <x> <y> [ms]\n");
         return 1;
@@ -2099,7 +2099,7 @@ static int cmdTap(int argc, char **argv) {
     return 0;
 }
 
-static int cmdSwipe(int argc, char **argv) {
+static int cmdSwipeKernel(int argc, char **argv) {
     if (argc < 5 || argc > 6) {
         fprintf(stderr, "usage: swipe <x1> <y1> <x2> <y2> [ms]\n");
         return 1;
@@ -2406,6 +2406,8 @@ static const builtin_entry kBuiltins[] = {
     {"openurl",   cmdOpenUrl},
     {"tap",       cmdTap},
     {"swipe",     cmdSwipe},
+    {"ktap",      cmdTapKernel},
+    {"kswipe",    cmdSwipeKernel},
     {"button",    cmdButton},
     {"screenshot", cmdScreenshot},
     {"reboot-fastboot", cmdRebootFastboot},
