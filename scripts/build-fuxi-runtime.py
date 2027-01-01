@@ -6,7 +6,7 @@ for Xiaomi 13 (fuxi) on V57AP iOS 27.0.1 (24A446).
 Invoked by unixnu.runtime with --request <request.json>:
   - Persistent 195 GiB APFS Data seed (DBRDISK1) with --skip-setup (skips OOBE/Setup Assistant)
   - NativeAdrenoMetal.bundle from UniXNU/NativeMetal (--target ios27 --pagesize 16384, opt-in --ios-air-cache)
-  - AppleAuthStore (libunixnu_apple_auth_store.dylib + unixnu-anisetted + optional unixnu-sapd)
+  - AppleAuthStore (libunixnu_apple_auth_store.dylib + unixnu-anisetted + unixnu-nacd + optional unixnu-sapd)
   - QcomCellularAgent (fuxi-cellular LaunchDaemon for SDX70 CommCenter pdp_ip0 networking)
   - Debug SSH (Dropbear SSH server + fuxi-sh diagnostic/live-log shell)
   - Ath12kWifi userspace (unixnu-wpa_supplicant + fuxi-logdump + WCN7850 firmware)
@@ -280,7 +280,7 @@ def build_native_metal(target, pagesize, device, os_root=None):
     return out_dir
 
 
-def build_apple_auth_store(device, work, pagesize):
+def build_apple_auth_store(device, work, pagesize, os_root=None):
     auth_dir = device / 'drivers/AppleAuthStore'
     if not (auth_dir / 'scripts/build-compat.py').is_file():
         raise SystemExit(f'Missing drivers/AppleAuthStore submodule at {auth_dir}')
@@ -290,6 +290,30 @@ def build_apple_auth_store(device, work, pagesize):
     daemons_dir = stage / 'daemons'
     bin_dir.mkdir(parents=True, exist_ok=True)
     daemons_dir.mkdir(parents=True, exist_ok=True)
+    rootfs_resources = []
+    if os_root is not None:
+        # /usr/libexec is a read-only bindfs union over this directory, and
+        # getdirentries only enumerates the upper layer. gamed loads its
+        # CoreData model via NSBundle URLForResource, which needs the model
+        # directory in the upper layer; otherwise it throws and SIGABRTs on
+        # every launch, blocking accountsd during AppleAccount sign-in.
+        model_src = Path(os_root) / 'usr/libexec/GKCentralCache.momd'
+        if model_src.is_dir():
+            model_dst = bin_dir / 'GKCentralCache.momd'
+            if model_dst.exists():
+                shutil.rmtree(model_dst)
+            shutil.copytree(model_src, model_dst)
+            for path in [model_dst, *model_dst.rglob('*')]:
+                path.chmod(0o755 if path.is_dir() else 0o644)
+            rootfs_resources.append({
+                'path': 'bin/GKCentralCache.momd',
+                'files': sorted(
+                    (p.relative_to(model_dst).as_posix(), p.stat().st_size)
+                    for p in model_dst.rglob('*') if p.is_file()
+                ),
+            })
+        else:
+            raise SystemExit(f'Missing gamed CoreData model at {model_src}')
 
     run(sys.executable, auth_dir / 'scripts/build-compat.py',
         '--output', compat_out,
@@ -308,6 +332,18 @@ def build_apple_auth_store(device, work, pagesize):
                  daemons_dir / 'org.unixnu.anisetted.plist')
 
     built_bins = ['unixnu-anisetted']
+
+    nacd_bin = bin_dir / 'unixnu-nacd'
+    run(sys.executable, auth_dir / 'nacd/scripts/build-nacd.py',
+        '--cache-dir', deps_cache / 'nacd',
+        '--unicorn-cache-dir', deps_cache / 'unicorn-ios',
+        '--output', nacd_bin,
+        '--pagesize', str(pagesize),
+        '--sign')
+    shutil.copy2(auth_dir / 'nacd/org.unixnu.nacd.plist',
+                 daemons_dir / 'org.unixnu.nacd.plist')
+    built_bins.append('unixnu-nacd')
+
     if os.environ.get('UNIXNU_ENABLE_SAPD', '1') == '1':
         sapd_bin = bin_dir / 'unixnu-sapd'
         fp_engines_dir = bin_dir / 'unixnu-fp-engines'
@@ -332,7 +368,68 @@ def build_apple_auth_store(device, work, pagesize):
         'bin_dir': bin_dir,
         'daemons_dir': daemons_dir,
         'binaries': built_bins,
+        'rootfs_resources': rootfs_resources,
         'compat': json.loads((compat_out / 'report.json').read_text()),
+    }
+
+
+def build_stagedapps(device, work, pagesize):
+    stage = work / 'stagedapps'
+    bin_dir = stage / 'bin'
+    daemons_dir = stage / 'daemons'
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    daemons_dir.mkdir(parents=True, exist_ok=True)
+    src = device / 'package/unixnu-stagedapps.c'
+    if not src.is_file():
+        raise SystemExit(f'Missing {src}')
+    sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
+    binary = bin_dir / 'unixnu-stagedapps'
+    run(
+        'xcrun', 'clang',
+        '-target', 'arm64e-apple-ios27.0',
+        '-isysroot', sdk,
+        '-O2', '-g0',
+        '-fblocks',
+        '-D__IOS_PROHIBITED=',
+        '-x', 'objective-c',
+        str(src),
+        '-lproc',
+        '-framework', 'Foundation',
+        '-framework', 'CoreServices',
+        '-o', str(binary),
+    )
+    binary.chmod(0o755)
+    ent = stage / 'entitlements.plist'
+    ent.write_bytes(plistlib.dumps({
+        'com.apple.private.security.no-container': True,
+        'com.apple.private.security.no-sandbox': True,
+        'platform-application': True,
+        'com.apple.private.coreservices.can-force-database-save-for-testing': True,
+        'com.apple.private.coreservices.lsaw': True,
+        'com.apple.private.coreservices.canmaplsdatabase': True,
+        'com.apple.private.MobileContainerManager.allowed': True,
+        'com.apple.private.MobileContainerManager.otherIdLookup': True,
+        'com.apple.private.security.container-manager': True,
+        'com.apple.private.security.storage-exempt.heritable': True,
+    }))
+    run('codesign', '--force', '--sign', '-', '--pagesize', str(pagesize),
+        '--digest-algorithm', 'sha256', '--identifier', 'org.unixnu.stagedapps',
+        '--entitlements', str(ent), str(binary))
+    cdhash = verified_cdhash(binary)
+    job = {
+        'Label': 'org.unixnu.stagedapps',
+        'ProgramArguments': ['/usr/libexec/unixnu-stagedapps'],
+        'RunAtLoad': True,
+        'UserName': 'root',
+        'ProcessType': 'Background',
+        'ThrottleInterval': 5,
+    }
+    (daemons_dir / 'org.unixnu.stagedapps.plist').write_bytes(plistlib.dumps(job))
+    return {
+        'bin_dir': bin_dir,
+        'daemons_dir': daemons_dir,
+        'cdhash': cdhash,
+        'sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
     }
 
 
@@ -598,6 +695,7 @@ def _runtime_fingerprint(request: dict, device: Path, tree: Path, pagesize: int,
         device / 'package/fuxi-logdump.m',
         device / 'package/fuxi-sh.m',
         device / 'package/fuxi-camera-caps.m',
+        device / 'package/unixnu-stagedapps.c',
         device / 'drivers/AppleAuthStore',
         device / 'drivers/QcomSdx70Baseband/userspace',
         device / 'drivers/QcomSdx70Baseband/commcenter',
@@ -767,7 +865,7 @@ def _build_with_mount(request, out, work, summary, pagesize, device, seed, data_
         # 3. AppleAuthStore (libunixnu_apple_auth_store.dylib + unixnu-anisetted + optional unixnu-sapd).
         owner_daemon_dirs = []
         if request.get('apple_auth_compat', True) and addon is not None:
-            auth_res = build_apple_auth_store(device, work, pagesize)
+            auth_res = build_apple_auth_store(device, work, pagesize, shared_mount)
             candidate = work / 'apple-auth-addon.bin'
             script('addon-add-dir.py', addon, candidate,
                    'lib', auth_res['lib_dir'],
@@ -777,7 +875,23 @@ def _build_with_mount(request, out, work, summary, pagesize, device, seed, data_
             owner_daemon_dirs.append(auth_res['daemons_dir'])
             summary['apple_auth_store'] = {
                 'binaries': auth_res['binaries'],
+                'rootfs_resources': auth_res['rootfs_resources'],
                 'compat': auth_res['compat'],
+            }
+
+        # 3b. Staged system app install + LaunchServices cache readiness daemon.
+        if addon is not None:
+            staged = build_stagedapps(device, work, pagesize)
+            candidate = work / 'stagedapps-addon.bin'
+            script('addon-add-dir.py', addon, candidate,
+                   'bin', staged['bin_dir'],
+                   'daemons', staged['daemons_dir'])
+            addon = out / 'gpuaddon.bin'
+            candidate.replace(addon)
+            owner_daemon_dirs.append(staged['daemons_dir'])
+            summary['stagedapps'] = {
+                'cdhash': staged['cdhash'],
+                'sha256': staged['sha256'],
             }
 
         # 4. QcomCellularAgent (fuxi-cellular LaunchDaemon + Mav25 preboot manifest/apticket fallback).

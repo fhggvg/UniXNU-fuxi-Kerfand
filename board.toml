@@ -203,7 +203,7 @@ text_fixups = [
   "dyld_shared_cache_arm64e.09,799a318,880500b008cd41fd,0810611e1f2003d5",
   "dyld_shared_cache_arm64e.09,799a290,00817b39,00008052",
 ]
-# Static switches (owner-staged-apps, owner-dataprotect, uefi-watchdog, timebase-user, cs-lazy,
+# Static switches (staged-apps, owner-dataprotect, uefi-watchdog, timebase-user, cs-lazy,
 # armcpu-edge, armcpu-psci-idle, wifi-aspm, native-ufs-ah8, vsync-fixed, boot-payload-release,
 # thermal, thermal-ms, thermal-level, cpufreq-boost, board-clock, gpu-pool, platform-sleep,
 # gop-timed-present, kernel_stack_pages, gpu-owned-coherent, disable-watchdogd,
