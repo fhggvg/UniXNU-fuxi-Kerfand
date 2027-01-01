@@ -88,6 +88,8 @@ extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
 extern volatile uint32_t native_external_display_active __attribute__((weak_import));
 extern volatile uint32_t sheng_thermal_pressure_level __attribute__((weak_import));
 extern volatile uint32_t sheng_sched_low_power __attribute__((weak_import));
+extern uint32_t sheng_walt_cpu_scale[8] __attribute__((weak_import));
+extern int sheng_edge_gpu_render_boost __attribute__((weak_import));
 extern volatile uint32_t sheng_gpu_busy_pm __attribute__((weak_import));
 extern volatile int32_t fuxi_virtual_skin_mc __attribute__((weak_import));
 extern volatile uint32_t fuxi_extreme_thermal __attribute__((weak_import));
@@ -863,6 +865,18 @@ void setLevel(unsigned d, unsigned at) {
         for (unsigned c = 1; c < kDomainCpus[d]; ++c) wr32(w.va, kRegPerfState + c * 4, level);
     w.voted = (int)level;
     w.votedKHz = levelKHz(gLevels[d], at);
+    if (&sheng_walt_cpu_scale && gLevels[d].count > 0u) {
+        static constexpr uint32_t kFuxiCpuCap[3] = {280u, 856u, 1024u};
+        const uint32_t topKHz = gLevels[d].hasBoost ? gLevels[d].boostKHz : gLevels[d].khz[gLevels[d].count - 1u];
+        if (topKHz > 0u) {
+            uint32_t scaled = (uint32_t)((uint64_t)kFuxiCpuCap[d] * w.votedKHz / topKHz);
+            if (scaled > kFuxiCpuCap[d]) scaled = kFuxiCpuCap[d];
+            if (scaled == 0u) scaled = 1u;
+            for (unsigned c = 0; c < kCpus; ++c)
+                if (kCpuDomain[c] == (int)d)
+                    __atomic_store_n(&sheng_walt_cpu_scale[c], scaled, __ATOMIC_RELAXED);
+        }
+    }
 }
 
 unsigned findLevelAtForVoted(const Levels &l, int voted) {
@@ -1120,6 +1134,18 @@ void governorThread(void *, wait_result_t) {
         const sheng_cpufreq_policy policy = currentPolicy(liveThermLevel);
         if (&sheng_sched_low_power)
             __atomic_store_n(&sheng_sched_low_power, policy.sched_low_power ? 1u : 0u, __ATOMIC_RELEASE);
+        if (&sheng_edge_gpu_render_boost) {
+            const bool extPerfNow = (&fuxi_extreme_perf != nullptr &&
+                __atomic_load_n(&fuxi_extreme_perf, __ATOMIC_ACQUIRE) != 0u);
+            // 3-mode scheduler sync:
+            //   Performance (mode=2) or extreme_perf=1: 0 (immediate Prime X3 access for FG/1T/compute)
+            //   Balanced (mode=0) / Power Save (mode=1): 2 (upstream WALT 8ms demand-gated Prime X3;
+            //     mode=1 also sets sheng_sched_low_power=1 above to avoid X3 for power saving)
+            const int wantPrimePolicy = (powerMode == SHENG_PM_HIGH_POWER || extPerfNow) ? 0 : 2;
+            if (__atomic_load_n(&sheng_edge_gpu_render_boost, __ATOMIC_RELAXED) != wantPrimePolicy) {
+                __atomic_store_n(&sheng_edge_gpu_render_boost, wantPrimePolicy, __ATOMIC_RELEASE);
+            }
+        }
         const uint32_t nowHid = hidActivity();
         if (nowHid != hidCount) {
             hidCount = nowHid;
