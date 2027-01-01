@@ -541,7 +541,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 index b2aae03..38c42f2 100644
 --- a/osfmk/kern/sched_prim.c
 +++ b/osfmk/kern/sched_prim.c
-@@ -166,6 +166,338 @@ TUNABLE_DEV_WRITEABLE(int, safe_fixed_multiplier, "safe_fixed_multiplier", SAFE_
+@@ -166,6 +166,349 @@ TUNABLE_DEV_WRITEABLE(int, safe_fixed_multiplier, "safe_fixed_multiplier", SAFE_
  
  #define         MAX_POLL_QUANTA                 2
  TUNABLE(int, max_poll_quanta, "poll", MAX_POLL_QUANTA);
@@ -657,13 +657,30 @@ index b2aae03..38c42f2 100644
 +	enable_preemption();
 +}
 +
++/* A render-free scheduler path should not repeatedly read CNTVCT after
++ * the last lease expires. Never clear a value that a writer has refreshed. */
++static inline bool
++sheng_sched_gpu_render_window(uint64_t *now)
++{
++	if (!sheng_edge_gpu_render_boost) {
++		return false;
++	}
++	uint64_t max_exp = os_atomic_load(&sheng_gpu_render_max_expire, acquire);
++	if (max_exp == 0) {
++		return false;
++	}
++	*now = mach_absolute_time();
++	if (*now < max_exp) {
++		return true;
++	}
++	(void)os_atomic_cmpxchg(&sheng_gpu_render_max_expire, max_exp, 0, relaxed);
++	return false;
++}
++
 +static inline bool
 +sheng_sched_tid_is_gpu_render(uint64_t tid, uint64_t now)
 +{
-+	if (!sheng_edge_gpu_render_boost || tid == 0) {
-+		return false;
-+	}
-+	if (os_atomic_load(&sheng_gpu_render_max_expire, acquire) <= now) {
++	if (tid == 0) {
 +		return false;
 +	}
 +	for (int i = 0; i < SHENG_GPU_RENDER_SLOTS; ++i) {
@@ -686,21 +703,15 @@ index b2aae03..38c42f2 100644
 +bool
 +sheng_sched_has_active_gpu_render(void)
 +{
-+	if (!sheng_edge_gpu_render_boost) {
-+		return false;
-+	}
-+	const uint64_t max_exp = os_atomic_load(&sheng_gpu_render_max_expire, acquire);
-+	return max_exp != 0 && mach_absolute_time() < max_exp;
++	uint64_t now;
++	return sheng_sched_gpu_render_window(&now);
 +}
 +
 +bool
 +sheng_sched_tg_is_gpu_render(uint64_t tg_id)
 +{
-+	if (!sheng_edge_gpu_render_boost || tg_id == 0) {
-+		return false;
-+	}
-+	const uint64_t now = mach_absolute_time();
-+	if (os_atomic_load(&sheng_gpu_render_max_expire, acquire) <= now) {
++	uint64_t now;
++	if (tg_id == 0 || !sheng_sched_gpu_render_window(&now)) {
 +		return false;
 +	}
 +	for (int i = 0; i < SHENG_GPU_RENDER_SLOTS; ++i) {
@@ -727,9 +738,9 @@ index b2aae03..38c42f2 100644
 +	if (thread == THREAD_NULL || (thread->state & TH_IDLE) != 0) {
 +		return 0u;
 +	}
-+	if (sheng_edge_gpu_render_boost &&
-+	    os_atomic_load(&sheng_gpu_render_max_expire, relaxed) != 0 &&
-+	    sheng_sched_tid_is_gpu_render(thread_tid(thread), mach_absolute_time())) {
++	uint64_t now;
++	if (sheng_sched_gpu_render_window(&now) &&
++	    sheng_sched_tid_is_gpu_render(thread_tid(thread), now)) {
 +		return 3u;
 +	}
 +#if CONFIG_THREAD_GROUPS
@@ -880,7 +891,7 @@ index b2aae03..38c42f2 100644
  
  #define         SCHED_POLL_YIELD_SHIFT          4               /* 1/16 */
  int             sched_poll_yield_shift = SCHED_POLL_YIELD_SHIFT;
-@@ -4593,7 +4918,13 @@ processor_setrun(
+@@ -4593,7 +4929,13 @@ processor_setrun(
  		} else if (processor->state == PROCESSOR_DISPATCHING) {
  			processor_set_pending_AST_URGENT(pset, processor, thread, SCHED_AST_URGENT_SET_REASON_SETRUN_PREEMPT);
  		} else if (processor->state == PROCESSOR_RUNNING &&
@@ -895,7 +906,7 @@ index b2aae03..38c42f2 100644
  			ipi_action = eInterruptRunning;
  		}
  	} else {
-@@ -5102,7 +5433,7 @@ choose_processor(
+@@ -5102,7 +5444,7 @@ choose_processor(
  	processor_set_t         starting_pset,
  	processor_t             processor,
  	thread_t                thread,
@@ -904,7 +915,7 @@ index b2aae03..38c42f2 100644
  {
  	processor_set_t pset = starting_pset;
  	processor_set_t nset;
-@@ -5144,6 +5475,32 @@ choose_processor(
+@@ -5144,6 +5486,32 @@ choose_processor(
  					 * that needn't be avoided, don't continue running on the same core.
  					 */
  					if (!(bit_test(processor->processor_set->perfcontrol_cpu_migration_bitmask, processor->cpu_id) && non_avoided_idle_map != 0)) {
@@ -937,7 +948,7 @@ index b2aae03..38c42f2 100644
  						return processor;
  					}
  				}
-@@ -5216,13 +5573,51 @@ choose_processor(
+@@ -5216,13 +5584,51 @@ choose_processor(
  		/* there shouldn't be a pending AST if the processor is idle */
  		assert((idle_map & pset->pending_AST_URGENT_cpu_mask) == 0);
  
@@ -993,7 +1004,7 @@ index b2aae03..38c42f2 100644
  		if (cpuid >= 0) {
  			processor = processor_array[cpuid];
  			pset->cpu_preferred_last_chosen = cpuid;
-@@ -5234,10 +5629,7 @@ choose_processor(
+@@ -5234,10 +5640,7 @@ choose_processor(
  		 */
  		if (pset->perfcontrol_cpu_migration_bitmask != 0) {
  			uint64_t non_avoided_idle_map = idle_map & ~pset->perfcontrol_cpu_migration_bitmask;
@@ -1005,7 +1016,7 @@ index b2aae03..38c42f2 100644
  			if (cpuid >= 0) {
  				processor = processor_array[cpuid];
  				pset->cpu_preferred_last_chosen = cpuid;
-@@ -5248,7 +5640,7 @@ choose_processor(
+@@ -5248,7 +5651,7 @@ choose_processor(
  		/*
  		 * Fall back to any remaining idle cores if none of the preferred ones and non-avoided ones are available.
  		 */
@@ -1014,7 +1025,7 @@ index b2aae03..38c42f2 100644
  		if (cpuid >= 0) {
  			processor = processor_array[cpuid];
  			return processor;
-@@ -5267,13 +5659,55 @@ choose_processor(
+@@ -5267,13 +5670,55 @@ choose_processor(
  			active_map &= ~os_atomic_load(&pset->pending_AST_PREEMPT_cpu_mask, relaxed);
  		}
  
