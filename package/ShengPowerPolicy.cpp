@@ -25,6 +25,9 @@ volatile uint32_t sheng_charge_limit_pct = SHENG_CHARGE_LIMIT_OFF;
 volatile uint32_t sheng_kb_backlight_level = 0u;
 volatile uint32_t sheng_led_mode = SHENG_LED_MODE_AUTO;
 volatile int32_t sheng_power_policy_stats[4];
+extern volatile uint32_t sheng_sched_low_power __attribute__((weak_import));
+extern int sheng_edge_gpu_render_boost __attribute__((weak_import));
+extern volatile uint32_t fuxi_extreme_perf __attribute__((weak_import));
 }
 
 namespace {
@@ -153,6 +156,15 @@ extern "C" void sheng_power_policy_set_mode(uint32_t mode, int from_userspace) {
         __atomic_fetch_add(&sheng_power_policy_stats[2], 1, __ATOMIC_RELAXED);
     }
     const uint32_t prev = __atomic_exchange_n(&sheng_power_mode, mode, __ATOMIC_ACQ_REL);
+    if (&sheng_sched_low_power) {
+        __atomic_store_n(&sheng_sched_low_power, (mode == SHENG_PM_LOW_POWER) ? 1u : 0u, __ATOMIC_RELEASE);
+    }
+    if (&sheng_edge_gpu_render_boost) {
+        const bool extPerf = (&fuxi_extreme_perf != nullptr &&
+            __atomic_load_n(&fuxi_extreme_perf, __ATOMIC_ACQUIRE) != 0u);
+        const int primePolicy = (mode == SHENG_PM_HIGH_POWER || extPerf) ? 0 : 2;
+        __atomic_store_n(&sheng_edge_gpu_render_boost, primePolicy, __ATOMIC_RELEASE);
+    }
     if (prev != mode) {
         IOLog("sheng pm policy: mode %u -> %u (%s)\n", prev, mode, from_userspace ? "userspace" : "pmsetting");
         if (sheng_backlight_policy_refresh) sheng_backlight_policy_refresh();
