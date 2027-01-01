@@ -57,34 +57,18 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  		return;
  	}
  	thread_t self = current_thread();
-@@ -281,7 +289,7 @@ sheng_sched_note_gpu_client_thread(void)
+@@ -281,9 +289,9 @@ sheng_sched_note_gpu_client_thread(void)
+ /* A render-free scheduler path should not repeatedly read CNTVCT after
+  * the last lease expires. Never clear a value that a writer has refreshed. */
  static inline bool
- sheng_sched_tid_is_gpu_render(uint64_t tid, uint64_t now)
- {
--	if (!sheng_edge_gpu_render_boost || tid == 0) {
-+	if (sheng_edge_gpu_render_boost != 1 || tid == 0) {
- 		return false;
- 	}
- 	if (os_atomic_load(&sheng_gpu_render_max_expire, acquire) <= now) {
-@@ -307,7 +315,7 @@ sheng_sched_tid_is_gpu_render(uint64_t tid, uint64_t now)
- bool
- sheng_sched_has_active_gpu_render(void)
+ sheng_sched_gpu_render_window(uint64_t *now)
  {
 -	if (!sheng_edge_gpu_render_boost) {
 +	if (sheng_edge_gpu_render_boost != 1) {
  		return false;
  	}
- 	const uint64_t max_exp = os_atomic_load(&sheng_gpu_render_max_expire, acquire);
-@@ -317,7 +325,7 @@ sheng_sched_has_active_gpu_render(void)
- bool
- sheng_sched_tg_is_gpu_render(uint64_t tg_id)
- {
--	if (!sheng_edge_gpu_render_boost || tg_id == 0) {
-+	if (sheng_edge_gpu_render_boost != 1 || tg_id == 0) {
- 		return false;
- 	}
- 	const uint64_t now = mach_absolute_time();
-@@ -341,13 +349,143 @@ sheng_sched_tg_is_gpu_render(uint64_t tg_id)
+ 	uint64_t max_exp = os_atomic_load(&sheng_gpu_render_max_expire, acquire);
+@@ -352,13 +360,143 @@ sheng_sched_tg_is_gpu_render(uint64_t tg_id)
  	return false;
  }
  
@@ -226,10 +210,10 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 +		return thread->th_walt_big ? 3u : 0u;
 +	}
 +#endif
- 	if (sheng_edge_gpu_render_boost &&
- 	    os_atomic_load(&sheng_gpu_render_max_expire, relaxed) != 0 &&
- 	    sheng_sched_tid_is_gpu_render(thread_tid(thread), mach_absolute_time())) {
-@@ -383,6 +521,11 @@ sheng_sched_cpu_running_role(int cpuid)
+ 	uint64_t now;
+ 	if (sheng_sched_gpu_render_window(&now) &&
+ 	    sheng_sched_tid_is_gpu_render(thread_tid(thread), now)) {
+@@ -394,6 +532,11 @@ sheng_sched_cpu_running_role(int cpuid)
  void
  sheng_sched_update_prime_cpu_role(processor_t processor, thread_t thread)
  {
@@ -241,7 +225,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  	if (processor != PROCESSOR_NULL && processor->cpu_id >= 0 && processor->cpu_id < 64) {
  		os_atomic_store(&sheng_cpu_running_role[processor->cpu_id], sheng_sched_thread_prime_role(thread), release);
  	}
-@@ -391,6 +534,11 @@ sheng_sched_update_prime_cpu_role(processor_t processor, thread_t thread)
+@@ -402,6 +545,11 @@ sheng_sched_update_prime_cpu_role(processor_t processor, thread_t thread)
  void
  sheng_sched_clear_prime_cpu_role(processor_t processor)
  {

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Pure-C Xiaomi 13 (fuxi, SM8550) thermal & DCVS policy helpers aligned with MiCode fuxi
- * hardware limits. The CPU limits are in FuxiCpuDcvs.h. */
+ * hardware limits and full UniXNU SM8550 render/game-knee/anti-LMh/charging-bypass parity. */
 #ifndef SHENG_THERMAL_POLICY_H
 #define SHENG_THERMAL_POLICY_H
 #include <stdint.h>
@@ -21,9 +21,15 @@ enum {
     FUXI_THERM_XO_WARN_HYST_MC   = 8000,
     FUXI_THERM_XO_CRIT_MC        = 80000,  /* pmk8550_xo_therm critical hotplug/clamp (hyst 10 C -> clears < 70 C) */
     FUXI_THERM_XO_CRIT_HYST_MC   = 10000,
+    FUXI_THERM_DDR_TRIP_MC       = 90000,  /* kalama-thermal.dtsi ddr0-config trip (hyst 5 C -> clears < 85 C) */
+    FUXI_THERM_DDR_CLEAR_MC      = 85000,
     FUXI_THERM_GPU_CRIT_MC       = 95000,  /* kalama-thermal.dtsi gpuss-0..7 (hyst 5 C; enforced by GpuDcvsPolicy.h) */
     FUXI_THERM_MODEM_WARN_MC     = 102000, /* SDX70 MPSS passive ceiling (modem-only, does not clamp CPU/GPU) */
-    FUXI_THERM_MODEM_CRIT_MC     = 105000  /* SDX70 MPSS critical ceiling (modem-only, does not clamp CPU/GPU) */
+    FUXI_THERM_MODEM_CRIT_MC     = 105000, /* SDX70 MPSS critical ceiling (modem-only, does not clamp CPU/GPU) */
+    FUXI_THERM_GOLD_WARN_MC      = 108000, /* Gold/Prime passive emergency */
+    FUXI_THERM_GOLD_CRIT_MC      = 110000, /* Gold/Prime critical shutdown */
+    FUXI_THERM_SILVER_WARN_MC    = 110000, /* Silver passive emergency */
+    FUXI_THERM_SILVER_CRIT_MC    = 112000  /* Silver critical shutdown */
 };
 
 /* Check thermal snapshot freshness, tolerating <= 100 ms forward clock skew. */
@@ -38,10 +44,23 @@ static inline int sheng_thermal_snapshot_fresh(
     return (sample_ns - now_ns) <= 100000000ull;
 }
 
+/* Update DDR/mem-thermal hysteresis state (MiCode kalama-thermal.dtsi ddr0-config: trip 90 C, clear < 85 C). */
+static inline void sheng_thermal_mem_update(int *active, int32_t mem_mc)
+{
+    if (!active) return;
+    if (mem_mc == THERMAL_NONE) {
+        *active = 0;
+    } else if (mem_mc >= FUXI_THERM_DDR_TRIP_MC) {
+        *active = 1;
+    } else if (mem_mc < FUXI_THERM_DDR_CLEAR_MC) {
+        *active = 0;
+    }
+}
+
 /* Update stateful pmk8550_xo_therm hysteresis tier (MiCode kalama-thermal.dtsi xo-therm):
  *   tier 0: nominal
- *   tier 1: passive (trip 78 C, hyst 8 C -> clears < 70 C; APC1 paused, msm_gpu at 348 MHz)
- *   tier 2: critical (trip 80 C, hyst 10 C -> clears < 70 C; cpu3 to cpu7 off in the stock tree)
+ *   tier 1: passive (trip 78 C, hyst 8 C -> clears < 70 C; maps to pressure >= 3 / APC1 + msm_gpu clamp)
+ *   tier 2: critical (trip 80 C, hyst 10 C -> clears < 70 C; maps to pressure >= 4 / APC1 hotplug clamp)
  * An unreadable sensor (THERMAL_NONE) clears immediately so sleep/fault cannot hold a stale latch. */
 static inline uint32_t fuxi_thermal_xo_update(uint8_t *tier, int32_t xo_mc)
 {
