@@ -1,11 +1,15 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* Charging thermal level of Xiaomi 13 (fuxi) as the vendor daemon mi_thermald sets it: a virtual shell temperature picks a level, and
- * the charger DSP turns the level into its own current limit. Tables and formula are fuxi's odm/etc/thermal-normal.conf
- * (OS2.0.213.0.VMCCNXM, the default scene of vendor/etc/thermal-map.conf); "0x..." are offsets in vendor/bin/mi_thermald of the
- * SM8550 phones (sm8550-common OS2.0.212.VMKCNXM).
- * The configuration has no battery current table, so the board writes levels only.
+/* Charging thermal controller for Xiaomi 13 (fuxi, SM8550):
+ *   - 67 W wired MiPPS (12.2 A battery-side FCC ceiling) + 50 W Qi wireless coil protection
+ *   - Weighted skin temperature from ADSP battery + PM8550/PM8550B/PMK8550 ADC5 Gen3 NTCs
+ *     (pm8550_msm_therm, pmk8550_xo_therm, pm8550_charger_therm0, pm8550b_wifi_therm) with
+ *     10 C glitch filter and fail-safe fallback to ADSP battery temperature
+ *   - 12-step hysteresis map -> ADSP BATT_CHG_CTRL_LIM (prop 10, level 0..15)
+ *   - Incremental PID -> ADSP BATT_CONSTANT_CURRENT (prop 12, 300..12200 mA in uA)
+ *   - Pack JEITA (45/46/47 C), USB-C NTC (60/55 C), and 50 W Qi wireless coil NTC (54/49 C) backstops
+ *   - Disconnect reset (level = 0, FCC = 12.2 A).
  *
- * Freestanding C11/C++17: integer arithmetic, no allocation. */
+ * Pure freestanding C11/C++17 header: integer-only arithmetic, zero heap allocations. */
 #ifndef SHENG_CHARGE_THERMAL_H
 #define SHENG_CHARGE_THERMAL_H
 
@@ -22,43 +26,85 @@ extern "C" {
 #endif
 
 enum {
-    SHENG_CT_POLL_MS         = 1000,  /* polling */
-    SHENG_CT_GLITCH_DELTA_MC = 10001, /* 0xe01c */
-    SHENG_CT_GLITCH_RETRIES  = 3,     /* 0xe034 */
-    SHENG_CT_BATTERY_STEPS   = 10,
-    SHENG_CT_WIRELESS_STEPS  = 12
+    SHENG_CT_TEMP_NONE           = (int32_t)(-2147483647 - 1),
+    SHENG_CT_POLL_MS             = 2000u,
+    SHENG_CT_FCC_DEFAULT_UA      = 12200000u, /* 67 W MiPPS / 1S 4500 mAh peak FCC */
+    SHENG_CT_FCC_MIN_UA          = 300000u,
+    SHENG_CT_FCC_QUANT_UA        = 100000u,
+    SHENG_CT_FCC_DEADBAND_UA     = 200000u,
+    SHENG_CT_GLITCH_DELTA_MC     = 10001,
+    SHENG_CT_GLITCH_MAX_SKIPS    = 2u,
+    SHENG_CT_TGAME_GPU_ENTER_PM  = 450u,
+    SHENG_CT_TGAME_GPU_EXIT_PM   = 250u,
+    SHENG_CT_TGAME_DWELL_MS      = 30000u,
+    SHENG_CT_MONITOR_LEVELS      = 12u,
+    SHENG_CT_SIC_NORMAL_LEVELS   = 9u,
+    SHENG_CT_SIC_CHGONLY_LEVELS  = 9u,
+    SHENG_CT_SIC_TGAME_LEVELS    = 10u,
+    SHENG_CT_MAX_THERMAL_LEVEL   = 15u
 };
 
-/* target: the level with the screen on in the hundreds, with it off in the rest (generic_set_level, 0xfa2c..0xfa5c). */
+enum {
+    SHENG_CT_PROFILE_NORMAL   = 0u,
+    SHENG_CT_PROFILE_CHG_ONLY = 1u,
+    SHENG_CT_PROFILE_TGAME    = 2u
+};
+
 typedef struct {
-    int32_t trig_mc, clr_mc;
-    uint16_t target;
-} ShengCtStep;
+    int32_t trig_mc;
+    int32_t clr_mc;
+    uint16_t target; /* screen_on ? target / 100 : target % 100 */
+} ShengCtMonitorStep;
 
-/* [NORMAL-MONITOR-BAT], device battery: BATT_CHG_CTRL_LIM. */
-static const ShengCtStep kShengCtBattery[SHENG_CT_BATTERY_STEPS] SHENG_CT_RO_CONST = {
-    {34000, 32000,  500}, {36000, 34200,  702}, {37500, 36200, 1103}, {38500, 38000, 1204}, {39500, 39200, 1205},
-    {40500, 39500, 1406}, {41500, 41000, 1408}, {43000, 42000, 1411}, {44000, 43200, 1414}, {45000, 44200, 1515},
-};
-/* [NORMAL-MONITOR-WIRELESS], device wireless_charge: XM_PROP_WLSCHARGE_CONTROL_LIMIT. */
-static const ShengCtStep kShengCtWireless[SHENG_CT_WIRELESS_STEPS] SHENG_CT_RO_CONST = {
-    {36800, 36000,  301}, {37900, 36800,  402}, {38600, 37900,  503}, {39300, 38600,  604}, {40000, 39300,  705}, {40700, 40000,  806},
-    {41300, 40700, 1008}, {41900, 41300, 1210}, {42500, 41900, 1311}, {43100, 42500, 1412}, {43700, 43100, 1413}, {44500, 43700, 1515},
-};
-
-/* The sensors of [VIRTUAL-SENSOR0], in thousandths of a degree. */
 typedef struct {
-    int32_t pa0_mc;      /* pa_therm0: pm8550_pa_therm_1 (0x147) */
-    int32_t quiet_mc;    /* quiet_therm: pm8550_msm_therm (0x144) */
-    int32_t charger0_mc; /* charger_therm0: pm8550_charger_therm0 (0x149) */
-    int32_t cpu_mc;      /* cpu_therm: pm8550_wlan_therm (0x146) */
-    int32_t battery_mc;  /* battery: XM_PROP_THERMAL_TEMP * 100 */
+    int32_t trig_mc;
+    int32_t clr_mc;
+    int32_t target_mc;
+    int32_t ks;
+    int32_t ki;
+    int32_t kc;
+    uint32_t max_ma;
+    uint32_t min_ma;
+} ShengCtSicStep;
+
+typedef struct {
+    int32_t battery_mc;    /* SHENG_CT_TEMP_NONE if unavailable */
+    int32_t quiet_mc;      /* pm8550_msm_therm (0x144) */
+    int32_t cpu_mc;        /* pm8550_wlan_therm / cpu_therm (0x146) */
+    int32_t wifi_mc;       /* pm8550b_wifi_therm (0x74d) */
+    int32_t charger0_mc;   /* pm8550_charger_therm0 (0x149) */
+    int32_t usb_mc;        /* pm8550b_usb_therm (0x747) */
+    int32_t wls_mc;        /* pm8550b_wls_therm (0x749, 50 W Qi coil) */
+    uint8_t board_valid;
+    uint8_t usb_valid;
+    uint8_t wls_valid;
+    uint8_t external;
+    uint8_t panel_off;
+    uint32_t gpu_busy_pm;
+    uint32_t dt_ms;
+    uint32_t max_level;
 } ShengCtInput;
 
 typedef struct {
+    uint8_t active;
+    uint8_t profile;
+    uint8_t has_virtual;
+    uint8_t sensor_fallback;
+    uint8_t glitch_streak;
+    uint8_t sic_hist_valid;
+    uint8_t jeita_tier;
+    uint8_t usb_hot;
+    uint8_t wls_hot;
     int32_t virtual_mc;
-    uint8_t has_virtual, glitches;
-    uint16_t battery_flags, wireless_flags;
+    int32_t hist_mc[3];
+    uint16_t monitor_flags;
+    uint16_t sic_flags;
+    uint32_t game_enter_ms;
+    uint32_t game_exit_ms;
+    uint32_t sic_fcc_ua;
+    uint32_t applied_fcc_ua;
+    uint8_t applied_level;
+    uint8_t need_reset_send;
 } ShengChargeThermal;
 
 typedef struct {
@@ -133,35 +179,64 @@ static const ShengCtSicStep kShengCtSicTgame[SHENG_CT_SIC_TGAME_LEVELS] SHENG_CT
 
 static inline void sheng_ct_init(ShengChargeThermal *st)
 {
-    return (134 * in->pa0_mc + 79 * in->quiet_mc - 76 * in->charger0_mc + 238 * in->cpu_mc + 510 * in->battery_mc) / 1000 + 3268;
+    if (!st) return;
+    for (unsigned i = 0; i < sizeof(*st); ++i) ((uint8_t *)st)[i] = 0u;
+    st->virtual_mc = SHENG_CT_TEMP_NONE;
+    st->sic_fcc_ua = SHENG_CT_FCC_DEFAULT_UA;
+    st->applied_fcc_ua = SHENG_CT_FCC_DEFAULT_UA;
 }
 
-/* Hysteresis of the monitor algorithm (0x11b38..0x11bbc); returns the target of the highest step in force, 0 below the first. */
-static inline uint32_t sheng_ct_monitor(const ShengCtStep *steps, unsigned count, uint16_t *flags, int32_t temp_mc)
+/* Weighted skin estimate across battery + msm + charger0 + xo + wifi NTCs (battery fallback). */
+static inline int32_t sheng_ct_virtual_raw_mc(const ShengCtInput *in, uint8_t *fallback_out)
 {
-    for (unsigned i = count; i-- > 0;) {
-        if (temp_mc >= steps[i].trig_mc) *flags |= (uint16_t)(1u << i);
-        if (temp_mc <= steps[i].clr_mc) *flags &= (uint16_t)~(1u << i);
+    if (!in || in->battery_mc == SHENG_CT_TEMP_NONE) {
+        if (fallback_out) *fallback_out = 1u;
+        return SHENG_CT_TEMP_NONE;
     }
-    unsigned set = 0;
-    while (set < count && (*flags >> set & 1u)) set++;
-    return set ? steps[set - 1].target : 0u;
+    if (!in->board_valid) {
+        if (fallback_out) *fallback_out = 1u;
+        return in->battery_mc;
+    }
+    if (fallback_out) *fallback_out = 0u;
+    const int64_t weighted =
+        450ll * (int64_t)in->battery_mc  +
+        250ll * (int64_t)in->quiet_mc    +
+        150ll * (int64_t)in->charger0_mc +
+        100ll * (int64_t)in->cpu_mc      +
+         50ll * (int64_t)in->wifi_mc;
+    return (int32_t)(weighted / 1000ll);
 }
 
-static inline uint32_t sheng_ct_level(uint32_t target, int screen_on)
+static inline uint8_t sheng_ct_select_profile(ShengChargeThermal *st, const ShengCtInput *in)
 {
-    return target < 100u ? target : screen_on ? target / 100u : target % 100u;
-}
-
-/* One poll. A jump of more than 10 C has to repeat before it counts. */
-static inline void sheng_ct_step(ShengChargeThermal *st, const ShengCtInput *in, int screen_on, uint32_t *battery, uint32_t *wireless)
-{
-    const int32_t next = sheng_ct_virtual_mc(in);
-    const int32_t delta = next > st->virtual_mc ? next - st->virtual_mc : st->virtual_mc - next;
-    if (st->has_virtual && delta >= SHENG_CT_GLITCH_DELTA_MC && st->glitches < SHENG_CT_GLITCH_RETRIES) {
-        st->glitches++;
+    const uint32_t dt = in->dt_ms > 60000u ? 60000u : in->dt_ms;
+    if (in->panel_off) {
+        st->game_enter_ms = 0u;
+        st->game_exit_ms = 0u;
+        return SHENG_CT_PROFILE_CHG_ONLY;
+    }
+    if (st->profile == SHENG_CT_PROFILE_TGAME) {
+        if (in->gpu_busy_pm < SHENG_CT_TGAME_GPU_EXIT_PM) {
+            st->game_exit_ms += dt;
+            if (st->game_exit_ms >= SHENG_CT_TGAME_DWELL_MS) {
+                st->game_enter_ms = 0u;
+                st->game_exit_ms = 0u;
+                return SHENG_CT_PROFILE_NORMAL;
+            }
+        } else {
+            st->game_exit_ms = 0u;
+        }
+        return SHENG_CT_PROFILE_TGAME;
+    }
+    if (in->gpu_busy_pm >= SHENG_CT_TGAME_GPU_ENTER_PM) {
+        st->game_enter_ms += dt;
+        st->game_exit_ms = 0u;
+        if (st->game_enter_ms >= SHENG_CT_TGAME_DWELL_MS) {
+            st->game_enter_ms = 0u;
+            return SHENG_CT_PROFILE_TGAME;
+        }
     } else {
-        st->virtual_mc = next; st->has_virtual = 1; st->glitches = 0;
+        st->game_enter_ms = 0u;
     }
     return SHENG_CT_PROFILE_NORMAL;
 }

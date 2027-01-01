@@ -743,7 +743,7 @@ SYSCTL_PROC(_hw, OID_AUTO, fuxi_cam_dbg,
 
 /* Tap to Wake & Raise to Wake runtime toggles accessible from sandboxed Settings/SpringBoard. */
 extern volatile uint32_t fuxi_ttw_enabled __attribute__((weak_import));
-extern volatile uint32_t fuxi_rtw_enabled __attribute__((weak_import));
+volatile uint32_t fuxi_rtw_enabled = 1u;
 
 static int
 fuxi_sysctl_ttw SYSCTL_HANDLER_ARGS
@@ -764,14 +764,12 @@ static int
 fuxi_sysctl_rtw SYSCTL_HANDLER_ARGS
 {
 #pragma unused(oidp, arg1, arg2)
-    int val = (&fuxi_rtw_enabled) ? (int)__atomic_load_n(&fuxi_rtw_enabled, __ATOMIC_ACQUIRE) : 0;
+    int val = (int)__atomic_load_n(&fuxi_rtw_enabled, __ATOMIC_ACQUIRE);
     const int err = sysctl_handle_int(oidp, &val, 0, req);
     if (err || !req->newptr) return err;
-    if (&fuxi_rtw_enabled) {
-        const uint32_t next = val ? 1u : 0u;
-        __atomic_store_n(&fuxi_rtw_enabled, next, __ATOMIC_RELEASE);
-        printf("[fuxi-wake] sysctl kern.fuxi_rtw=%u\n", next);
-    }
+    const uint32_t next = val ? 1u : 0u;
+    __atomic_store_n(&fuxi_rtw_enabled, next, __ATOMIC_RELEASE);
+    printf("[fuxi-wake] sysctl kern.fuxi_rtw=%u\n", next);
     return 0;
 }
 
