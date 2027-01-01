@@ -1052,7 +1052,7 @@ void governorThread(void *, wait_result_t) {
                 reclaimMemBcmInFlight();
                 unlockMemBcm();
             }
-            IOSleep(50);
+            IOSleep((gMemBcm.ready && gMemBcm.inFlight) ? 50 : 250);
             continue;
         }
         if (wasSleeping) {
@@ -1088,8 +1088,10 @@ void governorThread(void *, wait_result_t) {
         }
         const sheng_cpufreq_policy prePolicy = currentPolicy();
         const bool prePanelOff = readPanelOff() != 0;
-        const uint16_t idleSleepMs = (!active && brightQuiet && prePolicy.poll_idle_ms < 50u)
-            ? 50u : prePolicy.poll_idle_ms;
+        const uint16_t idleSleepMs = (!active && prePanelOff && prePolicy.poll_idle_ms < 250u)
+            ? 250u
+            : ((!active && brightQuiet && prePolicy.poll_idle_ms < 100u)
+                ? 100u : prePolicy.poll_idle_ms);
         const uint32_t sleepMs = active ? prePolicy.poll_active_ms : idleSleepMs;
         if (!prePanelOff && !active && prePolicy.hid_boost_mode != SHENG_CPUFREQ_HID_NONE && boostAbs) {
             const uint32_t seenWake = __atomic_load_n(&gGovWakeSeq, __ATOMIC_ACQUIRE);

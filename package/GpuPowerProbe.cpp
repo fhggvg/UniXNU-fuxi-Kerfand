@@ -3029,7 +3029,7 @@ void gpuDcvsThread(void *, wait_result_t) {
                 wasSleeping = true;
             }
             eligible = false;
-            IOSleep(50);
+            IOSleep(250);
             continue;
         }
         if (wasSleeping) {
@@ -3268,7 +3268,7 @@ void heartbeat() {
     const bool hbMmioAllowed = bootArg(kArgHbMmio, 0) != 0;
     for (unsigned t = 0;; t += 2) {
         if (&sheng_system_sleeping && __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE)) {
-            IOSleep(200);
+            IOSleep(1000);
             continue;
         }
         uint32_t info = 0;

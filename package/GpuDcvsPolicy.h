@@ -354,7 +354,7 @@ static inline void sheng_gpu_dcvs_apply_bright_save(
 
 static inline unsigned sheng_gpu_dcvs_poll_ms(bool panel_off, bool idle_at_floor, bool trace_perf)
 {
-    if (panel_off) return idle_at_floor ? 250u : 100u;
+    if (panel_off) return idle_at_floor ? 500u : 100u;
     if (trace_perf) return 16u;
     return idle_at_floor ? 100u : 16u;
 }
