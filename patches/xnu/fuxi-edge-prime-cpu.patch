@@ -51,7 +51,7 @@ diff --git a/osfmk/kern/sched_clutch.c b/osfmk/kern/sched_clutch.c
 index 815dfc5..a1dd133 100644
 --- a/osfmk/kern/sched_clutch.c
 +++ b/osfmk/kern/sched_clutch.c
-@@ -2012,6 +2012,16 @@ sched_clutch_bucket_group_cpu_usage_update(
+@@ -2012,6 +2012,17 @@ sched_clutch_bucket_group_cpu_usage_update(
  	os_atomic_add(&(clutch_bucket_group->scbg_cpu_data.cpu_data.scbcd_cpu_used), (clutch_cpu_data_t)delta, relaxed);
  }
  
@@ -61,6 +61,7 @@ index 815dfc5..a1dd133 100644
 +extern int sheng_edge_ep_bg_keep;
 +extern int sheng_edge_gold_spill_e;
 +extern bool sheng_sched_has_active_gpu_render(void);
++extern bool sheng_sched_gpu_render_is_heavy(void);
 +extern bool sheng_sched_tg_is_gpu_render(uint64_t tg_id);
 +extern uint32_t sheng_sched_thread_prime_role_ext(thread_t thread);
 +extern uint32_t sheng_sched_cpu_running_role(int cpuid);
@@ -323,23 +324,39 @@ index 815dfc5..a1dd133 100644
  			sched_clutch_edge silo_edge = sched_edge_config_get(silo_id, idle_pset->pset_id, bucket);
  			if ((silo_edge.sce_steal_allowed == false) && (silo_id != idle_pset->pset_id)) {
  				/*
-@@ -5701,6 +5869,37 @@ sched_edge_run_count_incr(thread_t thread)
+@@ -5701,6 +5870,46 @@ sched_edge_run_count_incr(thread_t thread)
   * better place where it would prefer to run.
   * Called on current_processor(), for the current thread, with the pset lock held.
   */
 +#if __AMP__
-+/* R9: When A710 Gold core cpu6 (or cpu5-6) is WFI-parked (<= 4 recommended P cores with bit 6 cleared),
-+ * allow excess role == 0 workers (e.g., C2/GC/chunk builders) to overflow from a genuinely backed-up P pset
-+ * (> p_cpus) onto idle A510 cores (VDD_APC0), keeping Render (role 3), WindowServer/critical (role 2),
-+ * FG (role 1), and unbacked-up Server/Sound/completion threads on P. */
++/* R9 + multi-core overflow:
++ * 1) When PSET_AMP_P is genuinely saturated (>= p_cpus runnable threads) and no heavy GPU render
++ *    is active, allow excess non-RT, non-UI-critical workers (role <= 1) to overflow onto idle
++ *    A510 E-cores (CPU 0-2) so 6T-8T workloads saturate all 8 cores instead of thrashing 5 P-cores.
++ * 2) When A710 Gold core cpu6 (or cpu5-6) is WFI-parked during heavy GPU render (<= 4 recommended
++ *    P cores with bit 6 cleared), allow excess role == 0 workers (> p_cpus) onto idle A510 cores. */
 +static inline bool
 +sheng_edge_allow_gold_spill_to_e(processor_set_t p_pset, thread_t thread)
 +{
 +	if (sheng_edge_gold_spill_e == 0 ||
 +	    p_pset == PROCESSOR_SET_NULL ||
 +	    p_pset->pset_type != PSET_AMP_P ||
-+	    thread->sched_pri >= BASEPRI_RTQUEUES ||
-+	    !sheng_sched_has_active_gpu_render()) {
++	    thread->sched_pri >= BASEPRI_RTQUEUES) {
++		return false;
++	}
++	const int p_cpus = pset_available_cpu_count(p_pset);
++	if (p_cpus <= 0) {
++		return false;
++	}
++	const uint32_t role = sheng_sched_thread_prime_role_ext(thread);
++	if (role >= 2u) {
++		return false;
++	}
++	const uint32_t p_depth = os_atomic_load(&p_pset->pset_runnable_depth[TH_BUCKET_SHARE_BG], relaxed);
++	if (!sheng_sched_gpu_render_is_heavy()) {
++		return p_depth >= (uint32_t)p_cpus;
++	}
++	if (role != 0u) {
 +		return false;
 +	}
 +	const uint64_t rec_mask = os_atomic_load(&p_pset->recommended_bitmask, relaxed);
@@ -347,21 +364,14 @@ index 815dfc5..a1dd133 100644
 +	if (rec_cpus <= 0 || rec_cpus > 4 || (rec_mask & (1ULL << 6)) != 0) {
 +		return false;
 +	}
-+	if (sheng_sched_thread_prime_role_ext(thread) != 0u) {
-+		return false;
-+	}
-+	const int p_cpus = pset_available_cpu_count(p_pset);
-+	if (p_cpus <= 0) {
-+		return false;
-+	}
-+	return os_atomic_load(&p_pset->pset_runnable_depth[TH_BUCKET_SHARE_BG], relaxed) > (uint32_t)p_cpus;
++	return p_depth > (uint32_t)p_cpus;
 +}
 +#endif
 +
  static bool
  sched_edge_thread_avoid_processor(processor_t processor, thread_t thread, ast_t reason)
  {
-@@ -5712,6 +5912,49 @@ sched_edge_thread_avoid_processor(processor_t processor, thread_t thread, ast_t
+@@ -5712,6 +5923,49 @@ sched_edge_thread_avoid_processor(processor_t processor, thread_t thread, ast_t
  		return false;
  	}
  
@@ -396,7 +406,7 @@ index 815dfc5..a1dd133 100644
 +				}
 +			}
 +		} else if (role >= 1u && !low_power && (reason & (AST_QUANTUM | AST_REBALANCE)) != 0 &&
-+		           !sheng_sched_has_active_gpu_render()) {
++		           !sheng_sched_gpu_render_is_heavy()) {
 +			processor_set_t pset = processor->processor_set;
 +			const uint64_t prime_bit = 1ULL << sheng_edge_prime_cpu;
 +			if ((pset->recommended_bitmask & prime_bit) != 0 &&
@@ -452,7 +462,7 @@ index 815dfc5..a1dd133 100644
 +		}
 +		uint64_t interval_1t = os_atomic_load(&sheng_prime_1t_pull_interval_abs, relaxed);
 +		if (interval_1t == 0) {
-+			nanoseconds_to_absolutetime(2000ULL * NSEC_PER_USEC, &interval_1t);
++			nanoseconds_to_absolutetime(500ULL * NSEC_PER_USEC, &interval_1t);
 +			os_atomic_store(&sheng_prime_1t_pull_interval_abs, interval_1t, relaxed);
 +		}
 +		const uint64_t now = mach_absolute_time();
@@ -466,7 +476,7 @@ index 815dfc5..a1dd133 100644
 +			integer_t best_pri = -1;
 +			const bool allow_1t_pull =
 +			    (__atomic_load_n(&sheng_sched_low_power, __ATOMIC_RELAXED) == 0) &&
-+			    !sheng_sched_has_active_gpu_render() &&
++			    !sheng_sched_gpu_render_is_heavy() &&
 +			    (last == 0 || (now > last && (now - last) >= interval_1t));
 +			const uint32_t min_role = allow_1t_pull ? 1u : 3u;
 +			for (int cpuid = lsb_first(running_map); cpuid >= 0; cpuid = lsb_next(running_map, cpuid)) {
@@ -541,7 +551,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 index b2aae03..38c42f2 100644
 --- a/osfmk/kern/sched_prim.c
 +++ b/osfmk/kern/sched_prim.c
-@@ -166,6 +166,349 @@ TUNABLE_DEV_WRITEABLE(int, safe_fixed_multiplier, "safe_fixed_multiplier", SAFE_
+@@ -166,6 +166,358 @@ TUNABLE_DEV_WRITEABLE(int, safe_fixed_multiplier, "safe_fixed_multiplier", SAFE_
  
  #define         MAX_POLL_QUANTA                 2
  TUNABLE(int, max_poll_quanta, "poll", MAX_POLL_QUANTA);
@@ -788,6 +798,19 @@ index b2aae03..38c42f2 100644
 +
 +extern volatile uint32_t sheng_gpu_busy_pm __attribute__((weak_import));
 +
++bool
++sheng_sched_gpu_render_is_heavy(void)
++{
++	if (!sheng_sched_has_active_gpu_render()) {
++		return false;
++	}
++	if (&sheng_gpu_busy_pm != NULL &&
++	    os_atomic_load(&sheng_gpu_busy_pm, relaxed) < 250u) {
++		return false;
++	}
++	return true;
++}
++
 +#if __AMP__
 +/* R9: While an active GPU render thread (role >= 3) holds a lease under genuine 3D GPU load
 + * (sheng_gpu_busy_pm >= 250 pm, filtering out light 1-2% iOS SpringBoard/wallpaper flips) and
@@ -802,12 +825,8 @@ index b2aae03..38c42f2 100644
 +	    !sheng_edge_gpu_render_boost || thread->sched_pri >= BASEPRI_RTQUEUES || role >= 3u) {
 +		return false;
 +	}
-+	if (&sheng_gpu_busy_pm != NULL &&
-+	    os_atomic_load(&sheng_gpu_busy_pm, relaxed) < 250u) {
-+		return false;
-+	}
 +	return (pset->recommended_bitmask & ~(1ULL << sheng_edge_prime_cpu)) != 0 &&
-+	       sheng_sched_has_active_gpu_render();
++	       sheng_sched_gpu_render_is_heavy();
 +}
 +
 +/* Attempt to take over busy Prime X3 (CPU 7) for a role >= 2 thread (active GPU renderer / UI critical)

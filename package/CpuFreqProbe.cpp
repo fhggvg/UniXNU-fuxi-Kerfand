@@ -1294,7 +1294,7 @@ void governorThread(void *, wait_result_t) {
             const uint32_t stateKHz = (rd32(w.va, kRegDomainState) & 0xff) * kXoKHz;
             unsigned want = effMax;
             const uint64_t fastRampBusy = (powerMode == SHENG_PM_LOW_POWER) ? 750ull
-                : (highPerf ? 400ull : 550ull);
+                : (highPerf ? 250ull : 350ull);
             if (busy[d] < fastRampBusy) {
                 const uint64_t need = (uint64_t)curKHz * busy[d] * 150 / 100000;
                 want = 0;
@@ -1354,8 +1354,8 @@ void governorThread(void *, wait_result_t) {
             const bool shedCoresQuiet = (goldShedSt.active >= 2u)
                 ? (cpuBusy[5] < 50u && cpuBusy[6] < 50u) : (cpuBusy[6] < 50u);
             const bool d2ShedTurboOk = gD2ShedTurbo && goldShedSt.active && !d2Clipped && shedCoresQuiet;
-            const bool d2MultiGoldRailBlock = (!gThermalLegacy && d == 2 && gD1LmhCapKHz && heavyFraming &&
-                ((d1HotCores >= 2u && !d2ShedTurboOk) || (goldShedSt.active && d2Clipped)));
+            const bool d2MultiGoldRailBlock = (!gThermalLegacy && d == 2 && gD1LmhCapKHz &&
+                ((d1HotCores >= 2u && !d2ShedTurboOk) || (heavyFraming && goldShedSt.active && d2Clipped)));
             const bool boostAllowed = policy.allow_turbo != 0 && gBoostEnabled && l.hasBoost &&
                 boostAdmitted(d, thermNowNs, stateKHz, w.voted >= 0 ? w.votedKHz : 0,
                               &sheng_thermal_boost_snapshot ? &tsnap : nullptr, tsnapHave) &&
@@ -1577,7 +1577,7 @@ void governorThread(void *, wait_result_t) {
                 if (armcpu_spi_park_to_boot(0) == 0) spiParked = false;
             }
         }
-        active = heavyFraming || boost || (!panelOff && (busy[1] >= (highPerf ? 180 : 220) || busy[2] >= (highPerf ? 200 : 250)));
+        active = heavyFraming || boost || (!panelOff && (busy[1] >= 150 || busy[2] >= 150));
         if (gMemBcm.ready) {
             lockMemBcm();
             reclaimMemBcmInFlight();
