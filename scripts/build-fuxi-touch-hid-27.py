@@ -625,6 +625,24 @@ def main():
         compile_from_record(c_rec, src, dst, extra=adsp_inc, is_cpp=False)
         adsp_battery_objects.append(dst)
 
+    # 10b. SM8550 Hexagon v73 CDSP/NPU (BaldurCdsp) + BaldurVirtAne (opt-in via cdsp=1 / native-ane=1).
+    cdsp_dir = pkg / 'BaldurCdsp'
+    ane_dir = pkg / 'BaldurANE'
+    cdsp_inc = ['-I', cdsp_dir, '-I', pkg, '-I', plat, '-Oz', '-Wno-error', '-w']
+    ane_inc = ['-I', ane_dir, '-I', pkg, '-Oz', '-Wno-error', '-w']
+    for stem in ('BaldurCdspProto', 'BaldurCdspMmu'):
+        dst = OUT / (stem + '.o')
+        compile_from_record(c_rec, cdsp_dir / (stem + '.c'), dst, extra=cdsp_inc, is_cpp=False)
+        adsp_battery_objects.append(dst)
+    compile_from_record(cxx_rec, cdsp_dir / 'BaldurCdspPas.cpp', OUT / 'BaldurCdspPas.o', extra=cdsp_inc, is_cpp=True)
+    adsp_battery_objects.append(OUT / 'BaldurCdspPas.o')
+    compile_from_record(cxx_rec, cdsp_dir / 'BaldurCdspService.cpp', OUT / 'BaldurCdspService.o', extra=cdsp_inc, is_cpp=True)
+    strip_mod_init(llvm, OUT / 'BaldurCdspService.o', OUT / 'BaldurCdspService.late.o', 'BaldurCdspService.cpp')
+    adsp_battery_objects.append(OUT / 'BaldurCdspService.late.o')
+    compile_from_record(cxx_rec, ane_dir / 'BaldurVirtAne.cpp', OUT / 'BaldurVirtAne.o', extra=ane_inc, is_cpp=True)
+    strip_mod_init(llvm, OUT / 'BaldurVirtAne.o', OUT / 'BaldurVirtAne.late.o', 'BaldurVirtAne.cpp')
+    adsp_battery_objects.append(OUT / 'BaldurVirtAne.late.o')
+
     # 11. WiFi (Ath12kWifi + WCN7850 AWDL/AirDrop).
     wifi_inc = ['-I', pkg, '-I', wifi_dir / 'include', '-Wno-error', '-w']
     compile_from_record(cxx_rec, pkg / 'WifiProbe.cpp', OUT / 'WifiProbe.o', extra=wifi_inc, is_cpp=True)

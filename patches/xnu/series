@@ -31,3 +31,4 @@ fuxi-camera-caps-inject.patch
 fuxi-dcache-by-address.patch
 fuxi-perf-strip-dev-overhead.patch
 fuxi-fp-sandbox.patch
+sheng-baldur-ane-scratch.patch

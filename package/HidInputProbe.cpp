@@ -46,6 +46,8 @@ extern "C" void qcom_dsi_backlight_probe(void); // QcomDsiBacklight.cpp, Samsung
 extern "C" void sheng_wifi_probe(void);   // WifiProbe.cpp, boot-arg wifi=N (own thread)
 extern "C" void sheng_bluetooth_probe(void); // BluetoothProbe.cpp, boot-arg bluetooth=1 (own thread)
 extern "C" void sheng_adsp_probe(void);   // AdspProbe.cpp, boot-arg adsp=1 (survey) / adsp=2 (DSP + GLINK)
+extern "C" void baldur_cdsp_start(void) __attribute__((weak_import)); // BaldurCdsp (boot-arg cdsp=1)
+extern "C" void baldur_ane_start(void) __attribute__((weak_import));  // BaldurANE (boot-arg native-ane=1 / baldur-ane=1)
 extern "C" void fuxi_sensors_start(void); // fuxi_sensors.c, SM8550 ADSP/SSC QSH sensors + FastRPC file service
 extern "C" void sheng_battery_probe(void); // BatteryProbe.cpp, boot-arg battery=1 or adsp=2
 extern "C" void sheng_audio_probe(void);  // AudioProbe.cpp, pure-kernel NativeIOA2Audio + QcomCs35l41Audio
@@ -246,6 +248,8 @@ void native_hid_input_probe(void) {
     sheng_wifi_probe();
     sheng_bluetooth_probe(); // WCN7850 GENI UART14 + QcaBluetooth + UART.SK (boot-arg bluetooth=1), see BluetoothProbe.cpp
     sheng_adsp_probe();      // SM8550 ADSP survey (default adsp=1) or DSP+GLINK (adsp=2), see AdspProbe.cpp
+    if (baldur_cdsp_start) baldur_cdsp_start(); // SM8550 Hexagon v73 CDSP/NPU (opt-in boot-arg cdsp=1)
+    if (baldur_ane_start) baldur_ane_start();   // BaldurVirtAne / NativeANE (opt-in boot-arg native-ane=1)
     fuxi_sensors_start();    // SM8550 ADSP/SSC QSH sensors (accel, gyro, mag, prox, orient, ALS, compass)
     sheng_battery_probe();   // IOPMPowerSource over PMIC GLINK (adsp=2 or battery=1), see BatteryProbe.cpp
     sheng_audio_probe();     // Pure-kernel NativeIOA2Audio + QcomCs35l41Audio + QcomPmicHaptics, see AudioProbe.cpp

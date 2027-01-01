@@ -53,6 +53,7 @@
 #include "ShengPowerPolicy.h"
 #include "ThermalProbe.h"
 #include "ThermalPolicy.h"
+#include "FuxiIcc.h"
 
 extern "C" {
 char native_cpufreq_row[120];
@@ -636,6 +637,30 @@ void reclaimMemBcmInFlight() {
 }
 
 bool sendMemBcmTier(uint32_t tier) {
+    if (tier > 2) return false;
+    static struct fuxi_icc_path *sCpuDdrIccPath = nullptr;
+    static bool sCpuDdrIccChecked = false;
+    if (!sCpuDdrIccChecked && &fuxi_icc_get && &fuxi_icc_set_bw) {
+        sCpuDdrIccChecked = true;
+        sCpuDdrIccPath = fuxi_icc_get("cpu-ddr", FUXI_ICC_MASTER_APPSS_PROC, FUXI_ICC_SLAVE_EBI1,
+                                      FUXI_ICC_TAG_ACTIVE_ONLY);
+        if (sCpuDdrIccPath) {
+            printf("[fuxi-cpufreq] memBcm routed via FuxiIcc cpu-ddr path\n");
+        }
+    }
+    if (sCpuDdrIccPath) {
+        static const uint32_t kIccAvgKBps[3] CF_RO_CONST = {0u, 34400000u, 68800000u};
+        static const uint32_t kIccPeakKBps[3] CF_RO_CONST = {0u, 17200000u, 68800000u};
+        const uint32_t avg = kIccAvgKBps[tier];
+        const uint32_t peak = kIccPeakKBps[tier];
+        if (fuxi_icc_set_bw(sCpuDdrIccPath, avg, peak) != 0) return false;
+        gMemBcm.tier = tier;
+        gMemBcm.mc0Vote = gMemBcm.mc0.found ? computeBcmVote(avg, gMemBcm.mc0) : 0u;
+        gMemBcm.sh0Vote = gMemBcm.sh0.found ? computeBcmVote(avg, gMemBcm.sh0) : 0u;
+        gMemBcm.acvVote = tier >= 2u ? (1u << 3) : 0u;
+        ++gMemBcm.sends;
+        return true;
+    }
     if (!gMemBcm.ready || !gMemBcm.rscVa || tier > 2) return false;
     if (!sm8550_apps_smmu_lock || !sm8550_apps_smmu_unlock) return false;
     reclaimMemBcmInFlight();
@@ -1391,7 +1416,7 @@ void governorThread(void *, wait_result_t) {
                 ? (d == 2 ? 400ull : 580ull)
                 : ((!gThermalLegacy && d == 2) ? 580ull : 750ull);
             if (extremePerf) {
-                const bool multiGoldBlock = (d == 2 && d1HotCores >= 2u);
+                const bool multiGoldBlock = (!extremeTherm && d == 2 && d1HotCores >= 2u);
                 want = (l.hasBoost && !multiGoldBlock && (extremeTherm || boostAllowed)) ? l.count : nonTurboMax;
             } else if (boostAllowed && busy[d] >= boostBusyMin) {
                 want = l.count;
