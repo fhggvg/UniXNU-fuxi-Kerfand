@@ -22,7 +22,7 @@ on:
         type: string
         default: ""
       nativemetal_ref:
-        description: "UniXNU/NativeMetal ref (empty: pinned SHA 13fdbea)"
+        description: "UniXNU/NativeMetal ref (empty: pinned SHA c8725228)"
         type: string
         default: ""
       init_data:
@@ -86,7 +86,7 @@ jobs:
             fi
           }
           UNIXNU_REF=$(resolve_ref "UniXNU/UniXNU" "$INPUT_UNIXNU_REF")
-          NATIVEMETAL_REF="${INPUT_NATIVEMETAL_REF:-13fdbead63070f54d7f0a95dfbbac80874fc1c81}"
+          NATIVEMETAL_REF="${INPUT_NATIVEMETAL_REF:-c87252282b57cba613282c8cdc8fc83d0620d14d}"
           {
             echo "unixnu_ref=$UNIXNU_REF"
             echo "nativemetal_ref=$NATIVEMETAL_REF"
@@ -463,7 +463,24 @@ jobs:
         env:
           WORK_DIR: ${{ steps.refs.outputs.work_dir }}
         run: |
-          python3 ../UniXNU/unixnu build userdata -D "$(pwd)" --os "$OS_PROFILE"
+          python3 scripts/prepare-fuxi-root-policies.py --os "$OS_PROFILE" --build-tables --keep-dmg
+          VROOT_DIR="../$WORK_DIR/fuxi-root"
+          [ -f "$VROOT_DIR/OS.vroot" ] && [ -f "$VROOT_DIR/SystemOS.vroot" ]
+          VROOT_ARGS=()
+          for table in "$VROOT_DIR"/*.vroot; do
+            [ -f "$table" ] || continue
+            VROOT_ARGS+=(--object "$(basename "$table")=$table")
+          done
+          python3 ../UniXNU/unixnu build userdata -D "$(pwd)" --os "$OS_PROFILE" "${VROOT_ARGS[@]}"
+          python3 - "../$WORK_DIR/userdata/userdata-root.json" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1]))
+          names = {obj["name"] for obj in data.get("objects", [])}
+          missing = {"OS.vroot", "SystemOS.vroot"} - names
+          if missing:
+              sys.exit(f"missing verified root objects in {sys.argv[1]}: {sorted(missing)}")
+          print(f"verified SHNGROOT objects: {sorted(names)}")
+          PY
           ROOT_RAW="../$WORK_DIR/userdata/userdata-root.img"
           [ -f "$ROOT_RAW" ] || ROOT_RAW=$(find "../$WORK_DIR/userdata" -maxdepth 2 -name '*.img' | head -n 1)
           [ -n "$ROOT_RAW" ] && [ -f "$ROOT_RAW" ]
