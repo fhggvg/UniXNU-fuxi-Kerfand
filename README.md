@@ -2,11 +2,11 @@
 
 属于 [UniXNU](https://github.com/UniXNU/UniXNU) 项目。针对小米 13（代号 `fuxi`，搭载 SM8550 芯片），基于 [UniXNU-sm8550-common](https://github.com/UniXNU/UniXNU-sm8550-common) 和 [uefi-fuxi](https://github.com/UniXNU/uefi-fuxi) 构建。
 
-目标版本：**iOS 27.0.1 (`24A446`, V57AP)** — 采用 16 KiB CPU / 4 KiB GPU 混合架构，支持 `NativeMetal`；显示输出锁定为 120 Hz（基于 DPU 9.0 和 UBWC 4.0）；音频、触感反馈、相机、传感器及基带功能均由内核层（pure-kernel）实现；包含 `AppleAuthStore`。
+目标版本：**iOS 27.0.1 (`24A446`, V57AP)** — 采用 16 KiB CPU / 4 KiB GPU 混合架构，搭载 `NativeMetal V2`（Adreno 740）与 `AppleM2ScalerCSCDriver` 硬件缩放/CSC；显示输出锁定为 120 Hz（基于 DPU 9.0 与 UBWC 4.0）；音频、触感反馈、四摄相机（含 3.2× 光学长焦与硬件 JPEG 编码）、传感器中枢、总线互联带宽投票（`FuxiIcc`）、光学屏下指纹（QTEE）及基带功能均由内核层实现；内置 `AppleAuthStore` 与三档性能/调度/温控联动策略。
 
 ## 构建与启动
 
-1. 运行 `.github/workflows/package.yml`（环境：`macos-26`，`ram=12gb`；首次构建时可添加 `root_image=true` 参数，以生成 `userdata-root-sparse.img`）。系统会自动提取官方 HyperOS 固件中的必要文​​件。
+1. 运行 `.github/workflows/package.yml`（环境：`macos-26`，`ram=12gb`；首次构建时可添加 `root_image=true` 参数，以生成 `userdata-root-sparse.img`）。系统会自动提取官方 HyperOS 固件中的必要文件。
 2. 首次安装（针对 LUN 0 分区，容量 12+256 GB 的 `userdata`）：
    ```sh
    fastboot flash userdata userdata-root-sparse.img
@@ -17,35 +17,35 @@
    fastboot boot boot.img
    ```
 
-各子系统的状态及硬件验证记录请参阅 [porting.toml](porting.toml)。
+各子系统的状态及硬件验证记录请参阅 [porting.toml](porting.toml)；macOS 配套助手工具位于 [tools/FuxiAssistant](tools/FuxiAssistant)（支持 USB SSH 自动连接、Apple ID 中继与 FairPlay/APNs 凭证导入）。
 
-## 硬件与特性状态 (iOS27.0.1)
+## 硬件与特性状态 (iOS 27.0.1)
 | 项目 | 状态 | 关键特性 |
 | --- | --- | --- |
-| CPU | ✅ | 正常 |
-| GPU | ✅ | 正常 |
-| GPS | ✅ | 正常，定位 |
-| USB | ✅ | 正常，AppleUSB，连接爱思助手 |
-| 显示 | ✅ | 正常，调节亮度 |
-| 触摸 | ✅ | 正常，点击，滑动，多指触控 |
-| 按键 | ✅ | 正常，电源键，音量键 |
-| 存储 | ✅ | 正常，128G，数据持久化 |
-| 内存 | ✅ | 正常，9.9G |
-| 电池 | ✅ | 正常，识别电量，充电状态，电池健康 |
-| 充电 | ✅ | 正常，PD/Mipps |
-| 震动 | ✅ | 正常，小米官方配置 |
-| 声音 | ✅ | 正常，播放，调节音量 |
-| 蓝牙 | ✅ | 正常，扫描，连接 |
-| 指纹 | ✅ | 正常，录入，解锁 |
-| 相机 | ✅ | 正常，前后摄可用 |
-| 基带 | ⚠️ | 正常，读卡，注册信号，上网可用。短信及电话未修复 |
-| 传感器 | ✅ | 正常，自动翻转，自动亮度，双击亮屏 |
-| 麦克风 | ✅ | 正常，录音 |
-| Apple服务 | ✅ | 正常，Appleid，Appstore |
-| Wifi | ✅ | 正常，5G Wifi测速 下载972.80Mbps 上传60.2Mbps |
-| 视频硬件解码 | ✅ | 正常，1080/4k |
+| CPU 与调度 | ✅ | 8 核全在线，支持 3 档性能/温控/调度联动（省电 / 均衡 WALT 8ms 任务需求 / 性能 Prime X3 优先 + 满载 P→E 溢出），`armcpu-psci-idle=5` |
+| GPU (NativeMetal V2) | ✅ | Adreno 740 完整支持 Metal 3 / WebGL2 / WebGPU（36/36），内置 `v138` 编译器与管线优化（修复原神遇光线闪烁与地图渲染异常、息屏唤醒卡 220 MHz） |
+| 硬件缩放 (M2M) | ✅ | `AppleM2ScalerCSCDriver`（基于 Adreno 740），支持相机与视频硬件缩放/色彩空间转换 |
+| 总线带宽 (ICC) | ✅ | SM8550 `FuxiIcc` 互联带宽投票框架，覆盖 DPU / UFS / 相机 / 视频 / SPI / I2C / UART |
+| 相机 | ✅ | 同步上游 `FuxiCamera` (`a10d10a`) 与 `cmcapture-tele`，后置主摄 + 超广 + 3.2× 长焦 + 前置四摄全枚举，支持硬件 JPEG 编码、4K、自动对焦与双输出 IPE |
+| 显示与背光 | ✅ | 120 Hz DPU 9.0 + UBWC 4.0，支持平滑亮度调节与三星 E6 屏下指纹 LHBM 局部高光 |
+| 触摸与按键 | ✅ | 点击、滑动、多指触控、轻点唤醒；电源键与音量键完整支持 |
+| 屏下指纹 | ✅ | 汇顶光学屏下指纹 + SM8550 QTEE，支持录入与解锁 |
+| 存储与内存 | ✅ | UFS 存储数据持久化；约 9.9 GiB 可用内存 |
+| 电池与充电 | ✅ | 电量、健康度、充电状态识别；支持 USB-PD 与小米 MiPPS 67W 快充（含 USB-A 转 C 线与温控曲线优化） |
+| 声音与震动 | ✅ | CS35L41 扬声器 + DSP 固件加载、音量调节、麦克风录音；小米官方线性马达触感配置 |
+| 传感器与 GPS | ✅ | QSH 传感器中枢（硬件方向与抬起唤醒、自动亮度、指南针、双击/抬手亮屏）；GPS 定位可用 |
+| Wi-Fi 与蓝牙 | ✅ | 5 GHz Wi-Fi（实测下载 972.80 Mbps / 上传 60.2 Mbps）与 AWDL；蓝牙扫描与连接 |
+| 基带 | ⚠️ | 读卡、信号注册与中断驱动移动数据上网可用；短信及通话待修复 |
+| USB | ✅ | AppleUSB 复合设备，支持 USB SSH 调试及连接爱思助手 |
+| Apple 服务 | ✅ | 支持 Apple ID 登录、App Store 下载与本地 `fuxi-selfcheck` 开机自检 |
+| 视频硬件编解码 | ✅ | QcomIris 硬件解码，支持 1080p / 4K |
 
-✅ 可用　⚠️ 部分可用　❌ 不可用　
+✅ 可用　⚠️ 部分可用　❌ 不可用
+
+## 近期更新
+- **同步上游 `UniXNU/UniXNU-fuxi` (`a2ae5f2`) 与 `UniXNU/FuxiCamera` (`a10d10a`)**：完整合入四摄长焦（`h16-plat=0x61` + `cmcapture-tele` + `camera-caps=1`）、硬件 JPEG 编码器、`M2mScaler`、`FuxiIcc` 互联框架、`QcomCs35l41Dsp` 音频固件、传感器中枢硬件方向/抬起唤醒及中断驱动基带数据，同时完整保留本地光学指纹、MiPPS 67W、指南针与性能/功耗定制。
+- **三档调度实时联动**：在 `CpuFreqProbe` 与 `ShengPowerPolicy` 中接入 `sheng_walt_cpu_scale` 实时算力缩放，并将 XNU WALT 需求调度 / Prime X3 策略与省电、均衡、性能三档模式即时同步。
+- **`NativeMetal V2` (`v138`) 性能与渲染修复**：合入 EFU 消除、循环展开、常量 UBO LICM 及上游分块渲染修复；恢复 A740 Shared-RT 线性布局、GMEM UBWC-clear 默认策略、非 IOSurface Clean 状态缓存维护及 FP16 `asin`/`acos` 精度下限，修复原神遇光线闪烁与地图渲染异常。
 
 ## 蒋介石
 不得使用本项目代刷/分发预编译包 ,违反死全家爸爸妈妈全部高潮过度爽翻天死亡，爷爷奶奶被火化play到骨酥肉软，鸡巴短20厘米，每天晚上把蒋介石的鸡巴好好含在嘴里保管。
