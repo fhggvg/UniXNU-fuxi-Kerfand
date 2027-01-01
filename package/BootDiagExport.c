@@ -619,7 +619,7 @@ SYSCTL_PROC(_kern, OID_AUTO, unixnu_soc_sleep, CTLTYPE_STRING | CTLFLAG_RD | CTL
 
 extern volatile uint64_t sheng_frame_gaps[12] __attribute__((weak_import));
 extern volatile uint32_t native_legacy_frame_lag[8] __attribute__((weak_import));      // refreshes shown after the requested time: -2 to 4, unknown
-extern volatile uint32_t native_legacy_timed_present __attribute__((weak_import));
+volatile uint32_t native_legacy_timed_present = 0u;
 static int unixnu_frames SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
     if (!&sheng_frame_gaps) return ENOTSUP;
@@ -658,7 +658,7 @@ static int unixnu_timed_present_control(int set, int value) {
 }
 static int unixnu_timed_present SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
-    return &native_legacy_timed_present ? unixnu_sleep_int(oidp, req, unixnu_timed_present_control) : ENOTSUP;
+    return unixnu_sleep_int(oidp, req, unixnu_timed_present_control);
 }
 static const char d_timed_present[] BDE_DC = "Swaps wait for the display time the compositor asked for (boot argument gop-timed-present)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_timed_present, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_timed_present, "I", d_timed_present);

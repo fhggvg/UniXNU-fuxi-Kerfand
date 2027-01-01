@@ -224,6 +224,14 @@ _nld_patches = [
         '                    native_legacy_transfer_observed(kIOReturnNotReady,request,0);return true;\n'
         '                }\n'
         '                if(snapshotPin.deferFallbackKickIfActive())return true;\n'
+        '                if(hasActiveGpuPresenter())return true;\n'
+        '                if(!directBoot) {\n'
+        '                    const WakeStatus ws=waitDisplayAwake();\n'
+        '                    if(ws!=WakeStatus::Ready) {\n'
+        '                        if(ws==WakeStatus::Deferred || systemSleepingNow())(void)armWakePoll();\n'
+        '                        return true;\n'
+        '                    }\n'
+        '                }\n'
         '                if(!native_legacy_prepare_scanout()){native_legacy_transfer_observed(kIOReturnNotReady,request,0);return true;}\n'
         '                if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
         '                    bootMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {',
@@ -235,6 +243,14 @@ _nld_patches = [
         '                const uint32_t pbw=(uint32_t)blank.v_width, pbh=(uint32_t)blank.v_height;\n'
         '                const uint64_t blankLength=uint64_t(pbw)*pbh*4;\n'
         '                if(snapshotPin.deferFallbackKickIfActive())return true;\n'
+        '                if(hasActiveGpuPresenter())return true;\n'
+        '                if(!directBoot) {\n'
+        '                    const WakeStatus ws=waitDisplayAwake();\n'
+        '                    if(ws!=WakeStatus::Ready) {\n'
+        '                        if(ws==WakeStatus::Deferred || systemSleepingNow())(void)armWakePoll();\n'
+        '                        return true;\n'
+        '                    }\n'
+        '                }\n'
         '                if(!native_legacy_prepare_scanout()){native_legacy_transfer_observed(kIOReturnNotReady,request,0);return true;}\n'
         '                if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
         '                    bootMapping->getLength(),blank.v_rowBytes,pbw,pbh,0xff000000U)) {',
@@ -248,6 +264,14 @@ _nld_patches = [
         '                native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;\n'
         '            }\n'
         '            if(snapshotPin.deferFallbackKickIfActive())return;\n'
+        '            if(hasActiveGpuPresenter())return;\n'
+        '            if(!directBoot) {\n'
+        '                const WakeStatus ws=waitDisplayAwake();\n'
+        '                if(ws!=WakeStatus::Ready) {\n'
+        '                    if(ws==WakeStatus::Deferred || systemSleepingNow())armWakePoll();\n'
+        '                    return;\n'
+        '                }\n'
+        '            }\n'
         '            if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n'
         '            if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
         '                bootMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {',
@@ -259,6 +283,14 @@ _nld_patches = [
         '            const uint32_t pbw=(uint32_t)blank.v_width, pbh=(uint32_t)blank.v_height;\n'
         '            uint64_t blankLength=(uint64_t)pbw*pbh*4;\n'
         '            if(snapshotPin.deferFallbackKickIfActive())return;\n'
+        '            if(hasActiveGpuPresenter())return;\n'
+        '            if(!directBoot) {\n'
+        '                const WakeStatus ws=waitDisplayAwake();\n'
+        '                if(ws!=WakeStatus::Ready) {\n'
+        '                    if(ws==WakeStatus::Deferred || systemSleepingNow())armWakePoll();\n'
+        '                    return;\n'
+        '                }\n'
+        '            }\n'
         '            if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n'
         '            if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
         '                bootMapping->getLength(),blank.v_rowBytes,pbw,pbh,0xff000000U)) {',
@@ -274,9 +306,9 @@ _nld_patches = [
         '!video.v_width || !video.v_height || !width || !height',
     ),
     (
-        '        if(nativeFull && !gpuBypass && native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {',
+        '        if(nativeFull && !bypassThisFrame && native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {',
         '        const bool virtualCanvas=(video.v_width!=width || video.v_height!=height);\n'
-        '        if(!virtualCanvas && nativeFull && !gpuBypass && native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {',
+        '        if(!virtualCanvas && nativeFull && !bypassThisFrame && native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {',
         'const bool virtualCanvas=(video.v_width!=width || video.v_height!=height);',
     ),
     (
